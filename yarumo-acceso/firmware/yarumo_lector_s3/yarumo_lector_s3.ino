@@ -64,13 +64,17 @@ int request(const String &path,const String &method,const String &payload,String
  if(WiFi.status()!=WL_CONNECTED||!clockReady()||!configured())return -1;
  WiFiClientSecure client;client.setCACert(ROOT_CA_PEM);
  HTTPClient http;
- if(!http.begin(client,String(SERVER_BASE)+path))return -2;
+ if(!http.begin(client,String(SERVER_BASE)+path)){
+   YarumoUI::setBackendStatus(-2);return -2;
+ }
  http.setTimeout(11000);
  http.addHeader("Authorization",String("Bearer ")+DEVICE_TOKEN);
  http.addHeader("Accept","application/json");
  if(method=="POST")http.addHeader("Content-Type","application/json");
  const int code=method=="GET"?http.GET():http.POST(payload);
- response=http.getString();http.end();return code;
+ response=http.getString();http.end();
+ YarumoUI::setBackendStatus(code);
+ return code;
 }
 void recoverQueue(){
  // Tras un corte entre remove() y rename(), rescata los eventos confirmados restantes.
@@ -158,7 +162,7 @@ void handleFinger(){
  if(match==FINGERPRINT_OK){
    const uint16_t slot=finger.fingerID;
    if(slot<=MAX_SLOT){
-     if(enqueue(slot,finger.confidence))screen("HUELLA VALIDADA","Casilla "+String(slot)+" · Registrando",RGB565_GREEN);
+     if(enqueue(slot,finger.confidence))screen("HUELLA LEIDA","Pendiente de confirmacion",RGB565_GREEN);
      else screen("REGISTRO PENDIENTE","Revise reloj o memoria",RGB565_RED);
    }
  }else if(match==FINGERPRINT_NOTFOUND){
@@ -189,6 +193,7 @@ void setup(){
  finger.begin(SENSOR_BAUD);
  sensorReady=finger.verifyPassword();
  YarumoUI::setSensorReady(sensorReady);
+ YarumoUI::setFirmwareConfigured(configured());
  if(!sensorReady)Serial.println("AS608 no responde: revisar alimentacion y UART");
  if(!configured())Serial.println("Configurar DEVICE_TOKEN y ROOT_CA_PEM antes de usar API");
 }
