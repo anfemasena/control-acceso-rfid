@@ -1,7 +1,7 @@
 #pragma once
 /*
   Yarumo Acceso - interfaz horizontal y configuración Wi-Fi local.
-  ESP32-S3-Touch-LCD-1.47 (Waveshare), LCD 320x172 en modo espejo 5,
+  ESP32-S3-Touch-LCD-1.47 (Waveshare), LCD 320x172 giro base 1 y espejo X por MADCTL,
   AXS5106L en I2C, GPIO 42(SDA)/41(SCL)/47(RST)/48(INT).
   El portal SOLO opera en la red WPA2 creada por el dispositivo.
   No contiene credenciales del servidor ni huellas biométricas.
@@ -196,8 +196,8 @@ namespace YarumoUI {
     if(data[1]<1 || data[1]>2)return false;
     const int rawX=((data[2]&0x0F)<<8)|data[3];
     const int rawY=((data[4]&0x0F)<<8)|data[5];
-    // LCD modo 5: reflejo horizontal respecto al modo 1.
-    // La transformación táctil es provisional: confirmar en las esquinas.
+    // LCD giro base 1 + reflejo X mediante MADCTL MY (sin rotacion adicional).
+    // Confirmar coordenadas en las cuatro esquinas con el diagnostico.
     x=319-rawY; y=rawX;
     if(x<0||x>=320||y<0||y>=172)return false;
     lastTouch=millis();
