@@ -98,15 +98,28 @@ La pantalla trabaja en **horizontal 320 × 172 píxeles**, rotación `1` de Ardu
 1. **Bienvenida:** isotipo original de **Yarumo POS** (hojas blancas y naranjas sobre verde oscuro) adaptado a una imagen RGB565 de 64×64 comprimida con RLE, junto al nombre **YARUMO ACCESO**. El original se tomó de la rama `feature/yarumo-installer-consolidacion-v1` del repositorio `anfemasena/software-contable-pos`. El texto del wordmark se compone con la fuente integrada del LCD para conservar legibilidad.
 2. **Sin red:** aparece **SIN CONEXIÓN WIFI** con el botón táctil **CONFIGURAR WIFI**.
 3. **Configuración de red:** al pulsar, el equipo crea temporalmente una red WPA2 `Yarumo-XXXX`, con una contraseña aleatoria mostrada en pantalla. Desde un teléfono conectado a esa red, abrir **http://192.168.4.1** en el navegador. Introducir nombre de red de **2,4 GHz** y contraseña. Se guardan en la memoria NVS del ESP32, no en Render, y se restablecen tras reiniciar. El AP se apaga al iniciar la conexión.
-4. **Reposo con red:** muestra el reloj grande **HH:MM:SS** y **ACERQUE SU HUELLA**. La hora se sincroniza por NTP con **America/Bogota (UTC−5)**; la pantalla marca `--:--` hasta obtener la primera hora válida. Un reloj DS3231 permitiría conservar la hora tras reinicios sin Internet, pero aún no está integrado.
+4. **Reposo con red:** muestra el reloj grande **HH:MM:SS**, el estado de la conexión a Yarumo y **ACERQUE SU HUELLA**. La hora se sincroniza por NTP con **America/Bogota (UTC−5)**; la pantalla marca `--:--` hasta obtener la primera hora válida. Un reloj DS3231 opcional ya cuenta con soporte en el firmware para recuperar la hora tras un reinicio sin Internet, si el módulo está instalado y conserva una hora válida.
 5. **Configuración alternativa:** toque **RED** en la parte inferior derecha de la pantalla de reposo o mantenga el botón físico **BOOT** 1,2 segundos durante el funcionamiento normal. **No mantenga BOOT durante un reinicio**, porque es el pin de arranque del ESP32.
 6. **Volver a operar:** se reconecta al Wi-Fi guardado sin bloquear el bucle del lector y conserva las funciones de eventos pendientes y huellas AS608.
 
 Se utilizan los pines de pantalla y touch verificados para **Waveshare ESP32-S3-Touch-LCD-1.47**: LCD CS21, DC45, CLK38, MOSI39, RST40, BL46; AXS5106L SDA42, SCL41, RST47, INT48; AS608 UART RX1/TX2. El botón de configuración táctil requiere **validación de orientación y coordenadas con la placa física**. El portal es accesible solamente desde la red temporal protegida y se cierra por tiempo agotado tras 10 minutos.
 
-**Esta interfaz no sustituye la obligación de configurar `DEVICE_TOKEN` y el certificado CA de HTTPS en `config.h` para enviar registros a Yarumo.** El panel y el reloj pueden operar sin el token, pero la lectura biométrica para la plataforma no debe activarse hasta contar con autenticación y validación TLS.
+**Esta interfaz no sustituye la obligación de configurar `DEVICE_TOKEN` y el certificado CA de HTTPS en `config.h` para enviar registros a Yarumo.** El panel y el reloj pueden operar sin el token, pero el registro biométrico en la plataforma requiere autenticación y validación TLS. El estado **WIFI OK** significa que se conectó al router; **API: CONECTADA** requiere además una respuesta HTTP 200 autenticada. La pantalla identifica API no autorizada, servidor no disponible y credenciales faltantes. Después de una lectura, **HUELLA LEÍDA** significa que el evento está pendiente, no que haya sido autorizado; solo **REGISTRO OK** confirma la aceptación por el servidor.
 
 Se requiere instalar las bibliotecas Arduino_GFX y Adafruit Fingerprint, además de ArduinoJson. Las bibliotecas `WiFi`, `WebServer`, `Preferences` y `Wire` forman parte del paquete ESP32 Arduino. Todavía no se ha confirmado una compilación Arduino completa ni probado el firmware con la placa física.
+
+### Diagnóstico seguro antes de la puesta en servicio
+
+Abrir [`firmware/diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino`](./firmware/diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino) en **Arduino IDE** y seleccionar **ESP32S3 Dev Module**. El sketch es independiente del lector productivo: **no solicita token, no accede a Render, no lee plantillas, no guarda ni borra huellas y no formatea la memoria**.
+
+1. Conecte la Waveshare por USB y cargue solo el diagnóstico.
+2. Compruebe en el LCD horizontal la leyenda **YARUMO ACCESO** y **LCD: 320 x 172 - HORIZONTAL**.
+3. Toque las cuatro esquinas y el centro. Verifique los valores **XY** de 0 a 319 en horizontal y de 0 a 171 en vertical; el texto informa las coordenadas tanto en la pantalla como en el monitor serie a **115200 baudios**. Si el sentido está invertido, documente los resultados antes de cambiar la rotación.
+4. Compruebe que el **AS608** aparece como **DETECTADO**. Si no, verifique tensión, niveles UART y conexión cruzada TX/RX.
+5. Si instaló un **DS3231**, compruebe **DETECTADO**. La ausencia del RTC es válida; el firmware principal puede obtener hora por NTP.
+6. Solo después de completar estas pruebas compile el sketch principal con su `config.h` privado y habilite el lector mediante el token individual generado desde Yarumo.
+
+**Importante:** el estado `live` de Render confirmado en noviembre de 2026 no verifica el estado del servicio ni de PostgreSQL en diciembre. La instancia gratuita `yarumo-acceso-db` tenía como vencimiento el **8 de diciembre de 2026**; confirmar su disponibilidad en Render antes de enlazar el hardware. No utilizar registros reales hasta restablecer almacenamiento persistente, probar aislamiento por organización y documentar tratamiento de datos biométricos.
 
 ### Reloj offline opcional: DS3231
 
@@ -136,7 +149,7 @@ No activar el formato inicial para un equipo con registros reales. Si LittleFS f
 
 ### Comprobaciones automáticas de compilación
 
-Se añadió [`.github/workflows/yarumo-esp32.yml`](../.github/workflows/yarumo-esp32.yml) para intentar compilar el sketch con el core Arduino ESP32 3.3.4 y las bibliotecas oficiales. Las pruebas Node [`tests/firmware-ui.test.js`](./tests/firmware-ui.test.js) validan contratos de orientación, logo, aprovisionamiento Wi-Fi, RTC y protección de registros. Ninguna prueba sustituye comprobar físicamente LCD, táctil, AS608 ni batería.
+Se añadió [`.github/workflows/yarumo-esp32.yml`](../.github/workflows/yarumo-esp32.yml) para intentar compilar **ambos sketches** (lector y diagnóstico) con el core Arduino ESP32 3.3.4 y las bibliotecas oficiales y ejecutar las pruebas Node. Las pruebas Node [`tests/firmware-ui.test.js`](./tests/firmware-ui.test.js) validan contratos de orientación, logo, aprovisionamiento Wi-Fi, RTC y protección de registros. Ninguna prueba sustituye comprobar físicamente LCD, táctil, AS608 ni batería.
 
 ### Ejemplo de API de lector
 
