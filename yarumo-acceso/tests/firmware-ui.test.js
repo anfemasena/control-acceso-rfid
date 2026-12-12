@@ -10,12 +10,13 @@ const rtc = fs.readFileSync(path.join(folder,"yarumo_rtc.h"),"utf8");
 const example = fs.readFileSync(path.join(folder,"config.example.h"),"utf8");
 
 test("pantalla horizontal, tactil y pantalla de bienvenida Yarumo", () => {
-  assert.match(firmware, /new Arduino_ST7789\([^\n]+LCD_RST,\s*1,/);
+  assert.match(firmware, /LCD_ROTATION\s*=\s*5/);
+  assert.match(firmware, /new Arduino_ST7789\([^\n]+LCD_RST,\s*LCD_ROTATION,/);
   assert.match(ui, /static void welcome\(\)/);
   assert.match(ui, /static void idle\(/);
   assert.match(ui, /static void offline\(/);
   assert.match(ui, /static bool readTouch\(/);
-  assert.match(ui, /x=rawY;\s*y=rawX;/);
+  assert.match(ui, /x=319-rawY;\s*y=rawX;/);
   assert.match(ui, /BOOT_BUTTON/);
   assert.match(ui, /CONFIGURAR WIFI/);
 });
@@ -85,10 +86,23 @@ test("estado Wi-Fi separado del servidor y validacion antes de informar exito", 
 test("diagnostico independiente no guarda huellas ni modifica flash", () => {
   const diagnostic = fs.readFileSync(
     path.resolve(folder,"../diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino"),"utf8");
-  assert.match(diagnostic, /new Arduino_ST7789\([^\n]+LCD_RST,1,/);
+  assert.match(diagnostic, /new Arduino_ST7789\([^\n]+LCD_RST,5,/);
+  assert.match(diagnostic, /gfx->setRotation\(lcdRotation\)/);
+  assert.match(diagnostic, /lcdRotation==5\?1/);
   assert.match(diagnostic, /finger\.verifyPassword\(\)/);
   assert.match(diagnostic, /TOUCH_ADDR/);
   assert.match(diagnostic, /RTC_ADDR/);
   assert.match(diagnostic, /attachInterrupt/);
   assert.doesNotMatch(diagnostic,/finger\.storeModel|LittleFS\.|http\.POST\(/);
+});
+
+test("rotacion espejo 5 mantiene configuracion horizontal y tactil sincronizado", () => {
+  assert.match(ui, /LCD 320x172 en modo espejo 5/);
+  assert.match(ui, /x=319-rawY; y=rawX;/);
+  assert.match(firmware, /LCD_ROTATION = 5/);
+  assert.match(diagnosticFile(), /lcdRotation==3/);
+  function diagnosticFile() {
+    return fs.readFileSync(path.resolve(folder,
+      "../diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino"),"utf8");
+  }
 });
