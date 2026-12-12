@@ -68,3 +68,27 @@ test("aislamiento de Yarumo, huellas locales y TLS verificado", () => {
   assert.doesNotMatch(firmware, /setInsecure|control-acceso-nusefa\.onrender\.com/);
   assert.match(example, /yarumo-acceso-92u0\.onrender\.com/);
 });
+
+test("estado Wi-Fi separado del servidor y validacion antes de informar exito", () => {
+  assert.match(ui, /static void setBackendStatus\(int status\)/);
+  assert.match(ui, /API: CONECTADA/);
+  assert.match(ui, /API: NO AUTORIZADA/);
+  assert.match(ui, /API: NO DISPONIBLE/);
+  assert.match(ui, /API: SIN TOKEN O CA/);
+  assert.match(firmware, /YarumoUI::setBackendStatus\(code\)/);
+  assert.match(firmware, /HUELLA LEIDA/);
+  assert.match(firmware, /Pendiente de confirmacion/);
+  assert.doesNotMatch(firmware, /HUELLA VALIDADA/);
+  assert.match(firmware, /REGISTRO OK/);
+});
+
+test("diagnostico independiente no guarda huellas ni modifica flash", () => {
+  const diagnostic = fs.readFileSync(
+    path.resolve(folder,"../diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino"),"utf8");
+  assert.match(diagnostic, /new Arduino_ST7789\([^\n]+LCD_RST,1,/);
+  assert.match(diagnostic, /finger\.verifyPassword\(\)/);
+  assert.match(diagnostic, /TOUCH_ADDR/);
+  assert.match(diagnostic, /RTC_ADDR/);
+  assert.match(diagnostic, /attachInterrupt/);
+  assert.doesNotMatch(diagnostic,/finger\.storeModel|LittleFS\.|http\.POST\(/);
+});
