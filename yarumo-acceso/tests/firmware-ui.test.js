@@ -10,7 +10,8 @@ const rtc = fs.readFileSync(path.join(folder,"yarumo_rtc.h"),"utf8");
 const example = fs.readFileSync(path.join(folder,"config.example.h"),"utf8");
 
 test("pantalla horizontal, tactil y pantalla de bienvenida Yarumo", () => {
-  assert.match(firmware, /LCD_ROTATION\s*=\s*5/);
+  assert.match(firmware, /LCD_ROTATION\s*=\s*1/);
+  assert.match(firmware, /YarumoDisplay::mirrorHorizontal\(bus,true\)/);
   assert.match(firmware, /new Arduino_ST7789\([^\n]+LCD_RST,\s*LCD_ROTATION,/);
   assert.match(ui, /static void welcome\(\)/);
   assert.match(ui, /static void idle\(/);
@@ -86,9 +87,9 @@ test("estado Wi-Fi separado del servidor y validacion antes de informar exito", 
 test("diagnostico independiente no guarda huellas ni modifica flash", () => {
   const diagnostic = fs.readFileSync(
     path.resolve(folder,"../diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino"),"utf8");
-  assert.match(diagnostic, /new Arduino_ST7789\([^\n]+LCD_RST,5,/);
-  assert.match(diagnostic, /gfx->setRotation\(lcdRotation\)/);
-  assert.match(diagnostic, /lcdRotation==5\?1/);
+  assert.match(diagnostic, /new Arduino_ST7789\([^\n]+LCD_RST,1,/);
+  assert.match(diagnostic, /writeC8D8\(0x36, mirrorX \? 0xE0 : 0x60\)/);
+  assert.doesNotMatch(diagnostic, /setRotation\(/);
   assert.match(diagnostic, /finger\.verifyPassword\(\)/);
   assert.match(diagnostic, /TOUCH_ADDR/);
   assert.match(diagnostic, /RTC_ADDR/);
@@ -96,11 +97,14 @@ test("diagnostico independiente no guarda huellas ni modifica flash", () => {
   assert.doesNotMatch(diagnostic,/finger\.storeModel|LittleFS\.|http\.POST\(/);
 });
 
-test("rotacion espejo 5 mantiene configuracion horizontal y tactil sincronizado", () => {
-  assert.match(ui, /LCD 320x172 en modo espejo 5/);
+test("reflejo horizontal MADCTL mantiene la orientacion base 1 y el tactil X", () => {
+  assert.match(ui, /giro base 1 y espejo X por MADCTL/);
   assert.match(ui, /x=319-rawY; y=rawX;/);
-  assert.match(firmware, /LCD_ROTATION = 5/);
-  assert.match(diagnosticFile(), /lcdRotation==3/);
+  assert.match(firmware, /LCD_ROTATION = 1/);
+  const display = fs.readFileSync(path.join(folder, "yarumo_display.h"), "utf8");
+  assert.match(display, /LANDSCAPE_NORMAL = 0x60/);
+  assert.match(display, /LANDSCAPE_MIRRORED_X = 0xE0/);
+  assert.match(diagnosticFile(), /mirrorX=!mirrorX/);
   function diagnosticFile() {
     return fs.readFileSync(path.resolve(folder,
       "../diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino"),"utf8");
