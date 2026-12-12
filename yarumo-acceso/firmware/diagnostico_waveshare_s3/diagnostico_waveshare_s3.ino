@@ -22,8 +22,9 @@ Arduino_GFX *gfx = new Arduino_ST7789(bus,LCD_RST,1,false,172,320,34,0,34,0);
 HardwareSerial fingerUart(1);
 Adafruit_Fingerprint finger(&fingerUart);
 bool touchDetected = false, rtcDetected = false, fingerDetected = false;
-bool previousTouch = false;
-uint32_t lastPrint = 0;
+volatile bool touchIRQ = false;
+uint32_t lastPrint = 0, lastTouch = 0;
+void IRAM_ATTR touchInterrupt() { touchIRQ = true; }
 
 bool i2cExists(uint8_t address) {
   Wire.beginTransmission(address);
@@ -60,6 +61,7 @@ void setup() {
   Wire.begin(TP_SDA,TP_SCL);Wire.setClock(400000);
   pinMode(TP_RST,OUTPUT);digitalWrite(TP_RST,LOW);delay(50);digitalWrite(TP_RST,HIGH);delay(250);
   pinMode(TP_IRQ,INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(TP_IRQ),touchInterrupt,FALLING);
   touchDetected=i2cExists(TOUCH_ADDR);
   rtcDetected=i2cExists(RTC_ADDR);
   fingerUart.begin(57600,SERIAL_8N1,FINGER_RX,FINGER_TX);
@@ -74,9 +76,10 @@ void setup() {
 
 void loop() {
   if(touchDetected) {
-    // La IRQ está en bajo durante el contacto según el módulo.
-    bool touched=digitalRead(TP_IRQ)==LOW;
-    if(touched && !previousTouch) {
+    // El AXS5106L puede entregar una IRQ breve: capturar flanco, no nivel.
+    if(touchIRQ && millis()-lastTouch>300) {
+      noInterrupts();touchIRQ=false;interrupts();
+      lastTouch=millis();
       Wire.beginTransmission(TOUCH_ADDR);Wire.write((uint8_t)0x01);
       if(Wire.endTransmission(false)==0){
         uint8_t data[14]={0};
@@ -91,7 +94,6 @@ void loop() {
         }
       }
     }
-    previousTouch=touched;
   }
   if(millis()-lastPrint>=10000) {
     lastPrint=millis();
