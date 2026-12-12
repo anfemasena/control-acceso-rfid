@@ -125,6 +125,7 @@ async function pairingState(c,identity){
   if(!q.rowCount)return null;
   const d=q.rows[0];
   if(d.hardware_code!==identity.hardware||!d.active)fail(403,'Terminal no autorizado');
+  await c.query('UPDATE ya_devices SET last_seen_at=now() WHERE id=$1 AND active=true',[d.id]);
   return {state:'linked',deviceId:d.id,name:d.name,hardwareCode:d.hardware_code};
 }
 function dateBound(v,end=false){
