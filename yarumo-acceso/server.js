@@ -66,7 +66,7 @@ async function initialize(){
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
   if(MODULAR){
     if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
-    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AS ready");
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AS ready");
     if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
     return;
   }
@@ -102,6 +102,31 @@ async function deviceAuth(req){
   return q.rows[0];
 }
 function key(){return crypto.randomBytes(32).toString('base64url');}
+// A device generates and persists its own 256-bit bearer credential before pairing.
+// The visible hardware code is public identity, never an authentication secret.
+const PAIR_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const pairingRate=new Map();
+function pairRate(bucket,limit){
+  const now=Date.now();for(const [k,v] of pairingRate)if(v.until<=now)pairingRate.delete(k);
+  const v=pairingRate.get(bucket)||{count:0,until:now+60000};
+  if(v.count>=limit||(!pairingRate.has(bucket)&&pairingRate.size>=10000))fail(429,'Demasiados intentos. Espere un minuto.');
+  v.count++;pairingRate.set(bucket,v);
+}
+function pairCode(){return Array.from({length:8},()=>PAIR_ALPHABET[crypto.randomInt(PAIR_ALPHABET.length)]).join('');}
+function pairIdentity(req,b){
+  const token=(req.headers.authorization||'').match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if(!token)fail(401,'Credencial de vinculación inválida');
+  const hardware=String(b.hardwareCode||'').toUpperCase();
+  if(!/^YR-[0-9A-F]{12}$/.test(hardware))fail(400,'Código de equipo inválido');
+  return {hash:sha256(token),hardware};
+}
+async function pairingState(c,identity){
+  const q=await c.query('SELECT id,name,hardware_code,active FROM ya_devices WHERE token_hash=$1',[identity.hash]);
+  if(!q.rowCount)return null;
+  const d=q.rows[0];
+  if(d.hardware_code!==identity.hardware||!d.active)fail(403,'Terminal no autorizado');
+  return {state:'linked',deviceId:d.id,name:d.name,hardwareCode:d.hardware_code};
+}
 function dateBound(v,end=false){
   if(!v)return null;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(v))fail(400,'Fecha inválida, use AAAA-MM-DD');
@@ -122,11 +147,46 @@ async function handle(req,res){
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
   if(method==='GET'&&route==='/api/health'){
     try{if(!pool)throw Error('db');await pool.query('SELECT 1');
-      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.2.0':'0.1.0',database:'ready'});
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.3.0':'0.1.0',database:'ready'});
     }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
   }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.
   if(!['GET','HEAD'].includes(method))guardOrigin(req);
+  if(MODULAR && method==='POST'&&route==='/api/pairing/start'){
+    pairRate('start:global',120);
+    const b=await body(req,1024),identity=pairIdentity(req,b);
+    pairRate('start:'+identity.hash,6);
+    const out=await tx(async c=>{
+      // Limit and cleanup pending requests even with concurrent clients.
+      await c.query("SELECT pg_advisory_xact_lock(hashtext('yarumo-pairing-start'))");
+      const linked=await pairingState(c,identity);if(linked)return linked;
+      const existing=await c.query("SELECT id FROM ya_devices WHERE hardware_code=$1",[identity.hardware]);
+      if(existing.rowCount)fail(409,'Equipo ya vinculado; contacte a su administrador');
+      await c.query('DELETE FROM ya_pairings WHERE expires_at<=now()');
+      const old=await c.query('SELECT hardware_code,pairing_code,expires_at FROM ya_pairings WHERE token_hash=$1 FOR UPDATE',[identity.hash]);
+      if(old.rowCount){
+        if(old.rows[0].hardware_code!==identity.hardware)fail(409,'Identidad de equipo no coincide');
+        return {state:'pending',code:old.rows[0].pairing_code,expiresAt:old.rows[0].expires_at,hardwareCode:identity.hardware};
+      }
+      const count=await c.query('SELECT count(*)::int AS n FROM ya_pairings');
+      if(count.rows[0].n>=2000)fail(429,'Vinculación temporalmente saturada');
+      for(let i=0;i<5;i++){
+        const q=await c.query("INSERT INTO ya_pairings(token_hash,hardware_code,pairing_code,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes') ON CONFLICT DO NOTHING RETURNING pairing_code,expires_at",[identity.hash,identity.hardware,pairCode()]);
+        if(q.rowCount)return {state:'pending',code:q.rows[0].pairing_code,expiresAt:q.rows[0].expires_at,hardwareCode:identity.hardware};
+      }
+      fail(503,'No se pudo emitir el código; reintente');
+    });
+    return json(res,200,out);
+  }
+  if(MODULAR && method==='POST'&&route==='/api/pairing/status'){
+    pairRate('poll:global',12000);
+    const identity=pairIdentity(req,await body(req,1024));pairRate('poll:'+identity.hash,24);
+    const linked=await pairingState(pool,identity);if(linked)return json(res,200,linked);
+    const q=await pool.query('SELECT hardware_code,expires_at FROM ya_pairings WHERE token_hash=$1 AND expires_at>now()',[identity.hash]);
+    if(!q.rowCount)return json(res,200,{state:'expired'});
+    if(q.rows[0].hardware_code!==identity.hardware)fail(403,'Identidad de equipo no coincide');
+    return json(res,200,{state:'pending',expiresAt:q.rows[0].expires_at});
+  }
   if(method==='POST'&&route==='/api/register'){
     const b=await body(req);
     if(!safeEq(take(b.registrationCode,256),REGISTRATION_CODE))fail(403,'Código de invitación incorrecto');
@@ -251,6 +311,24 @@ async function handle(req,res){
     return json(res,200,{ok:true},{'Set-Cookie':[sessionCookie(req,'',0),csrfCookie(req,'',0)]});
   }
   const s=await auth(req); const org=s.org_id;
+  if(MODULAR && method==='POST'&&route==='/api/devices/pair'){
+    if(s.role!=='owner')fail(403,'Solo el titular puede vincular terminales');
+    pairRate('claim:'+s.admin_id,12);
+    const b=await body(req,2048),code=String(b.code||'').toUpperCase().replace(/[ -]/g,'');
+    if(!/^[A-HJ-NP-Z2-9]{8}$/.test(code))fail(400,'Código de ocho caracteres inválido');
+    const name=requireLength(b.name,3,100,'Dispositivo'),location=take(b.location,150);
+    const direction=['ingreso','salida','alterno'].includes(b.direction)?b.direction:'alterno';
+    const out=await tx(async c=>{
+      const q=await c.query('SELECT token_hash,hardware_code FROM ya_pairings WHERE pairing_code=$1 AND expires_at>now() FOR UPDATE',[code]);
+      if(!q.rowCount)fail(404,'Código vencido, utilizado o incorrecto');
+      const p=q.rows[0],id=uuid();
+      await c.query('INSERT INTO ya_devices(id,org_id,name,location,direction,token_hash,hardware_code,linked_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,org,name,location,direction,p.token_hash,p.hardware_code,s.admin_id]);
+      await c.query('DELETE FROM ya_pairings WHERE token_hash=$1',[p.token_hash]);
+      await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,'device.pair',$3)",[org,s.admin_id,id]);
+      return {id,name,hardwareCode:p.hardware_code,state:'linked'};
+    });
+    return json(res,201,out);
+  }
   if(MODULAR && method==='GET'&&route==='/api/services'){
     const q=await pool.query('SELECT id,name,kind,active FROM ya_services WHERE org_id=$1 ORDER BY name',[org]);
     return json(res,200,{items:q.rows});
@@ -338,7 +416,7 @@ async function handle(req,res){
     if(!r.rowCount)fail(404,'Persona no encontrada');return json(res,200,r.rows[0]);
   }
   if(method==='GET'&&route==='/api/devices'){
-    const r=await pool.query(`SELECT d.id,d.name,d.location,d.direction,d.active,d.last_seen_at,d.created_at,
+    const r=await pool.query(`SELECT d.id,d.name,d.location,d.direction,d.active,d.last_seen_at,d.created_at, ${MODULAR?'d.hardware_code,':''}
       (SELECT count(*)::int FROM ya_enrollments e WHERE e.device_id=d.id AND e.status='active') AS enrolled
       FROM ya_devices d WHERE d.org_id=$1 ORDER BY d.created_at DESC`,[org]);return json(res,200,{items:r.rows});
   }
