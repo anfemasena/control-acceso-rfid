@@ -18,9 +18,14 @@ static constexpr uint8_t TOUCH_ADDR = 0x63;
 static constexpr uint8_t RTC_ADDR = 0x68;
 
 Arduino_DataBus *bus = new Arduino_ESP32SPI(LCD_DC,LCD_CS,LCD_SCK,LCD_MOSI);
-// GFX 5 = giro horizontal espejado respecto al modo 1.
-static uint8_t lcdRotation = 5;
-Arduino_GFX *gfx = new Arduino_ST7789(bus,LCD_RST,5,false,172,320,34,0,34,0);
+// Horizontal fijo: giro base 1. Reflejo X independiente por MADCTL.
+static bool mirrorX = true;
+Arduino_GFX *gfx = new Arduino_ST7789(bus,LCD_RST,1,false,172,320,34,0,34,0);
+void applyMirrorX() {
+  bus->beginWrite();
+  bus->writeC8D8(0x36, mirrorX ? 0xE0 : 0x60); // MY cambia sentido X con MV activo.
+  bus->endWrite();
+}
 HardwareSerial fingerUart(1);
 Adafruit_Fingerprint finger(&fingerUart);
 bool touchDetected = false, rtcDetected = false, fingerDetected = false;
@@ -39,14 +44,14 @@ void redraw(int x = -1,int y = -1) {
   gfx->setCursor(9,8); gfx->print("YARUMO ACCESO");
   gfx->drawFastHLine(8,36,303,0x07E0);
   gfx->setTextSize(1);
-  gfx->setCursor(12,49);gfx->print("LCD 320x172 - GIRO ");gfx->print(lcdRotation);
+  gfx->setCursor(12,49);gfx->print("LCD 320x172 - ESPEJO X: ");gfx->print(mirrorX?"SI":"NO");
   gfx->setCursor(12,65);gfx->print("AXS5106L: ");gfx->print(touchDetected?"DETECTADO":"NO DETECTADO");
   gfx->setCursor(12,81);gfx->print("AS608:    ");gfx->print(fingerDetected?"DETECTADO":"NO DETECTADO");
   gfx->setCursor(12,97);gfx->print("DS3231:   ");gfx->print(rtcDetected?"DETECTADO":"NO INSTALADO");
   gfx->drawFastHLine(9,115,302,0x07E0);
   gfx->setTextColor(0xFEC0);
   gfx->setCursor(12,125);
-  gfx->print("BOTON BOOT: 5 / 1 / 3 / 7");
+  gfx->print("BOOT: INVERTIR EJE X (NO GIRA)");
   gfx->setCursor(12,143);
   if(x<0){gfx->print("XY: ESPERANDO TOQUE...");}
   else{
@@ -60,6 +65,7 @@ void setup() {
   Serial.begin(115200);
   pinMode(LCD_BL,OUTPUT);digitalWrite(LCD_BL,HIGH);
   gfx->begin();
+  applyMirrorX(); // reflejo horizontal a nivel de ST7789.
   Wire.begin(TP_SDA,TP_SCL);Wire.setClock(400000);
   pinMode(TP_RST,OUTPUT);digitalWrite(TP_RST,LOW);delay(50);digitalWrite(TP_RST,HIGH);delay(250);
   pinMode(TP_IRQ,INPUT_PULLUP);
@@ -71,7 +77,7 @@ void setup() {
   fingerDetected=finger.verifyPassword();
   pinMode(0,INPUT_PULLUP);
   Serial.println("YARUMO DIAGNOSTICO: solo lectura; nunca registra huellas");
-  Serial.println("En monitor serie: enviar 1, 3, 5 o 7 para comparar orientaciones.");
+  Serial.println("En monitor serie: enviar M para alternar espejo X, 1 para reflejar, 0 para normal.");
   Serial.printf("Pantalla: %d x %d\n",gfx->width(),gfx->height());
   Serial.printf("Tactil: %s, AS608: %s, RTC: %s\n",
         touchDetected?"OK":"NO",fingerDetected?"OK":"NO",rtcDetected?"OK":"NO");
@@ -79,27 +85,27 @@ void setup() {
 }
 
 void loop() {
-  // Cambiar orientacion visualmente sin reinstalar el firmware.
+  // Alterna SOLO el reflejo X, sin girar ni cambiar 320x172.
   static bool bootWasPressed=false;
   static uint32_t bootLastAt=0;
   bool bootPressed=digitalRead(0)==LOW;
   if(bootPressed && !bootWasPressed && millis()-bootLastAt>450) {
     bootLastAt=millis();
-    lcdRotation=lcdRotation==5?1:lcdRotation==1?3:lcdRotation==3?7:5;
-    gfx->setRotation(lcdRotation);
+    mirrorX=!mirrorX;
+    applyMirrorX();
     redraw();
-    Serial.printf("LCD modo %u; ancho=%d alto=%d\n",
-        lcdRotation,gfx->width(),gfx->height());
+    Serial.printf("LCD ESPEJO X %s; ancho=%d alto=%d\n",
+        mirrorX?"ON":"OFF",gfx->width(),gfx->height());
   }
   bootWasPressed=bootPressed;
   while(Serial.available()) {
     char option=(char)Serial.read();
-    if(option=='1'||option=='3'||option=='5'||option=='7') {
-      lcdRotation=(uint8_t)(option-'0');
-      gfx->setRotation(lcdRotation);
+    if(option=='m'||option=='M'||option=='1'||option=='0') {
+      mirrorX=(option=='m'||option=='M')?!mirrorX:(option=='1');
+      applyMirrorX();
       redraw();
-      Serial.printf("LCD modo %u; ancho=%d alto=%d\n",
-          lcdRotation,gfx->width(),gfx->height());
+      Serial.printf("LCD ESPEJO X %s; ancho=%d alto=%d\n",
+          mirrorX?"ON":"OFF",gfx->width(),gfx->height());
     }
   }
   if(touchDetected) {
@@ -115,13 +121,11 @@ void loop() {
           if(data[1]>0 && data[1]<=2){
             int rawX=((data[2]&15)<<8)|data[3];
             int rawY=((data[4]&15)<<8)|data[5];
-            // Referencia cruda: el ajuste de táctil depende del modo seleccionado.
-            int x=rawY,y=rawX;
-            if(lcdRotation==5) x=319-rawY;
-            else if(lcdRotation==3) {x=319-rawY;y=171-rawX;}
-            else if(lcdRotation==7) y=171-rawX;
-            Serial.printf("Touch RAW X:%d Y:%d => LCD X:%d Y:%d (giro %u)\n",
-                rawX,rawY,x,y,lcdRotation);
+            // Reflejo horizontal ONLY; la coordenada Y no cambia.
+            int x=mirrorX?(319-rawY):rawY;
+            int y=rawX;
+            Serial.printf("Touch RAW X:%d Y:%d => LCD X:%d Y:%d (espejo X %s)\n",
+                rawX,rawY,x,y,mirrorX?"ON":"OFF");
             if(x>=0 && x<320 && y>=0 && y<172)redraw(x,y);
           }
         }
