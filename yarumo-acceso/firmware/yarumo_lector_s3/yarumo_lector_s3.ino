@@ -31,10 +31,10 @@ static constexpr const char *TEMP_PATH = "/events.tmp";
 HardwareSerial FingerSerial(1);
 Adafruit_Fingerprint finger(&FingerSerial);
 Arduino_DataBus *bus = new Arduino_ESP32SPI(LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI);
-// Rotacion 5: horizontal reflejada respecto a la 1.
-// Corregir caracteres invertidos lateralmente en esta revision del LCD.
-static constexpr uint8_t LCD_ROTATION = 5;
+// Rotacion base 1 (horizontal); el espejo X se aplica APARTE por MADCTL.
+static constexpr uint8_t LCD_ROTATION = 1;
 Arduino_GFX *gfx = new Arduino_ST7789(bus, LCD_RST, LCD_ROTATION, false, 172, 320, 34, 0, 34, 0);
+#include "yarumo_display.h"
 #include "yarumo_ui.h"
 uint32_t lastPoll = 0, lastSync = 0, lastScan = 0;
 bool sensorReady = false;
@@ -179,7 +179,8 @@ void handleFinger(){
 void setup(){
  Serial.begin(115200);
  pinMode(LCD_BL,OUTPUT);digitalWrite(LCD_BL,HIGH);
- gfx->begin(); // Rotacion 5 -> horizontal, sin lectura espejo esperada (verificar en hardware).
+ gfx->begin(); // Horizontal 320x172: mantener rotacion base 1.
+ YarumoDisplay::mirrorHorizontal(bus,true); // Reflejar solo eje X, no girar.
  YarumoUI::begin(gfx,false); // Muestra la bienvenida incluso sin Wi-Fi.
  // No borrar registros automaticamente ante una particion corrupta.
  bool fsReady=LittleFS.begin(false);
