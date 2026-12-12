@@ -18,7 +18,9 @@ static constexpr uint8_t TOUCH_ADDR = 0x63;
 static constexpr uint8_t RTC_ADDR = 0x68;
 
 Arduino_DataBus *bus = new Arduino_ESP32SPI(LCD_DC,LCD_CS,LCD_SCK,LCD_MOSI);
-Arduino_GFX *gfx = new Arduino_ST7789(bus,LCD_RST,1,false,172,320,34,0,34,0);
+// GFX 5 = giro horizontal espejado respecto al modo 1.
+static uint8_t lcdRotation = 5;
+Arduino_GFX *gfx = new Arduino_ST7789(bus,LCD_RST,5,false,172,320,34,0,34,0);
 HardwareSerial fingerUart(1);
 Adafruit_Fingerprint finger(&fingerUart);
 bool touchDetected = false, rtcDetected = false, fingerDetected = false;
@@ -37,14 +39,14 @@ void redraw(int x = -1,int y = -1) {
   gfx->setCursor(9,8); gfx->print("YARUMO ACCESO");
   gfx->drawFastHLine(8,36,303,0x07E0);
   gfx->setTextSize(1);
-  gfx->setCursor(12,49);gfx->print("LCD: 320 x 172 - HORIZONTAL");
+  gfx->setCursor(12,49);gfx->print("LCD 320x172 - GIRO ");gfx->print(lcdRotation);
   gfx->setCursor(12,65);gfx->print("AXS5106L: ");gfx->print(touchDetected?"DETECTADO":"NO DETECTADO");
   gfx->setCursor(12,81);gfx->print("AS608:    ");gfx->print(fingerDetected?"DETECTADO":"NO DETECTADO");
   gfx->setCursor(12,97);gfx->print("DS3231:   ");gfx->print(rtcDetected?"DETECTADO":"NO INSTALADO");
   gfx->drawFastHLine(9,115,302,0x07E0);
   gfx->setTextColor(0xFEC0);
   gfx->setCursor(12,125);
-  gfx->print("Toque la pantalla para ver XY");
+  gfx->print("BOTON BOOT: 5 / 1 / 3 / 7");
   gfx->setCursor(12,143);
   if(x<0){gfx->print("XY: ESPERANDO TOQUE...");}
   else{
@@ -67,7 +69,9 @@ void setup() {
   fingerUart.begin(57600,SERIAL_8N1,FINGER_RX,FINGER_TX);
   finger.begin(57600);
   fingerDetected=finger.verifyPassword();
+  pinMode(0,INPUT_PULLUP);
   Serial.println("YARUMO DIAGNOSTICO: solo lectura; nunca registra huellas");
+  Serial.println("En monitor serie: enviar 1, 3, 5 o 7 para comparar orientaciones.");
   Serial.printf("Pantalla: %d x %d\n",gfx->width(),gfx->height());
   Serial.printf("Tactil: %s, AS608: %s, RTC: %s\n",
         touchDetected?"OK":"NO",fingerDetected?"OK":"NO",rtcDetected?"OK":"NO");
@@ -75,6 +79,29 @@ void setup() {
 }
 
 void loop() {
+  // Cambiar orientacion visualmente sin reinstalar el firmware.
+  static bool bootWasPressed=false;
+  static uint32_t bootLastAt=0;
+  bool bootPressed=digitalRead(0)==LOW;
+  if(bootPressed && !bootWasPressed && millis()-bootLastAt>450) {
+    bootLastAt=millis();
+    lcdRotation=lcdRotation==5?1:lcdRotation==1?3:lcdRotation==3?7:5;
+    gfx->setRotation(lcdRotation);
+    redraw();
+    Serial.printf("LCD modo %u; ancho=%d alto=%d\n",
+        lcdRotation,gfx->width(),gfx->height());
+  }
+  bootWasPressed=bootPressed;
+  while(Serial.available()) {
+    char option=(char)Serial.read();
+    if(option=='1'||option=='3'||option=='5'||option=='7') {
+      lcdRotation=(uint8_t)(option-'0');
+      gfx->setRotation(lcdRotation);
+      redraw();
+      Serial.printf("LCD modo %u; ancho=%d alto=%d\n",
+          lcdRotation,gfx->width(),gfx->height());
+    }
+  }
   if(touchDetected) {
     // El AXS5106L puede entregar una IRQ breve: capturar flanco, no nivel.
     if(touchIRQ && millis()-lastTouch>300) {
@@ -88,7 +115,13 @@ void loop() {
           if(data[1]>0 && data[1]<=2){
             int rawX=((data[2]&15)<<8)|data[3];
             int rawY=((data[4]&15)<<8)|data[5];
-            int x=rawY,y=rawX; // Rotacion 90 grados del LCD.
+            // Referencia cruda: el ajuste de táctil depende del modo seleccionado.
+            int x=rawY,y=rawX;
+            if(lcdRotation==5) x=319-rawY;
+            else if(lcdRotation==3) {x=319-rawY;y=171-rawX;}
+            else if(lcdRotation==7) y=171-rawX;
+            Serial.printf("Touch RAW X:%d Y:%d => LCD X:%d Y:%d (giro %u)\n",
+                rawX,rawY,x,y,lcdRotation);
             if(x>=0 && x<320 && y>=0 && y<172)redraw(x,y);
           }
         }
