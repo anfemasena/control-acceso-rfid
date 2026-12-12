@@ -157,7 +157,7 @@ async function handle(req,res){
   }
   if(method==='GET'&&route==='/api/me'){
     const s=await session(req);if(!s)return json(res,401,{error:'Sin sesión'});
-    return json(res,200,{name:s.name,email:s.email,role:s.role,organization:s.organization});
+    return json(res,200,{name:s.name,email:s.email,role:s.role,organization:s.organization,modular:MODULAR});
   }
   if(route.startsWith('/api/device/')){
     const dev=await deviceAuth(req);
