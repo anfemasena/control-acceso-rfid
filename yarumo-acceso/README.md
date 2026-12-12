@@ -93,7 +93,7 @@ La pantalla usa GPIO21/38/39/40/45/46 y el táctil GPIO41/42/47/48, por eso se h
 
 ### Pantalla del lector (firmware de laboratorio actualizado)
 
-La pantalla trabaja en **horizontal 320 × 172 píxeles**, con orientación `5` de Arduino_GFX para corregir las letras reflejadas horizontalmente que se observaron en la placa. El archivo `firmware/yarumo_lector_s3/yarumo_ui.h` implementa:
+La pantalla trabaja en **horizontal 320 × 172 píxeles**, giro base `1` y **reflejo X independiente mediante MADCTL**, sin girar ni cambiar la relación de aspecto. El archivo `firmware/yarumo_lector_s3/yarumo_ui.h` implementa:
 
 1. **Bienvenida:** isotipo original de **Yarumo POS** (hojas blancas y naranjas sobre verde oscuro) adaptado a una imagen RGB565 de 64×64 comprimida con RLE, junto al nombre **YARUMO ACCESO**. El original se tomó de la rama `feature/yarumo-installer-consolidacion-v1` del repositorio `anfemasena/software-contable-pos`. El texto del wordmark se compone con la fuente integrada del LCD para conservar legibilidad.
 2. **Sin red:** aparece **SIN CONEXIÓN WIFI** con el botón táctil **CONFIGURAR WIFI**.
@@ -121,13 +121,18 @@ Abrir [`firmware/diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino`](./firmw
 
 **Importante:** el estado `live` de Render confirmado en noviembre de 2026 no verifica el estado del servicio ni de PostgreSQL en diciembre. La instancia gratuita `yarumo-acceso-db` tenía como vencimiento el **8 de diciembre de 2026**; confirmar su disponibilidad en Render antes de enlazar el hardware. No utilizar registros reales hasta restablecer almacenamiento persistente, probar aislamiento por organización y documentar tratamiento de datos biométricos.
 
-### Corrección de letras invertidas horizontalmente
+### Corrección: reflejar horizontalmente, sin girar
 
-Si los caracteres se ven como reflejados en un espejo, el LCD ST7789 puede usar la orientación extendida `5`, que es la variante reflejada del giro `1`. El firmware principal ahora utiliza `LCD_ROTATION = 5` y cambia el mapeo táctil de `x=rawY` a `x=319-rawY`. Esta transformación debe confirmarse sobre la revisión real del panel.
+Se confirmó que el error visual es un **efecto espejo horizontal**, no una rotación. El ST7789 conserva el giro base **1** (`320 × 172`) y ahora se modifica explícitamente su registro `MADCTL` (`0x36`) para controlar la inversión del eje X, independientemente de la rotación:
 
-Para identificar con seguridad la orientación correcta, **cargue primero el sketch de diagnóstico** (`firmware/diagnostico_waveshare_s3/diagnostico_waveshare_s3.ino`). Por defecto muestra el giro **5**. Cada pulsación breve de **BOOT** durante el funcionamiento recorre los modos **5 → 1 → 3 → 7 → 5**; alternativamente puede escribir `1`, `3`, `5` o `7` en el monitor serie y enviarlo. Observe cuál muestra **YARUMO ACCESO** en sentido normal y no invertido. **No mantener BOOT al reiniciar** el ESP32.
+- `0x60`: orientación horizontal normal (MX + MV).
+- `0xE0`: misma orientación horizontal **con reflejo X** (MX + MY + MV).
 
-`3` gira la pantalla 180° respecto a `1`; `5` es el ajuste para el reflejo horizontal correspondiente a `1`. Si observa la escritura al revés pero además los ejes táctiles fallan, registre los valores RAW y LCD que muestra el diagnóstico en las esquinas. No activar la operación biométrica hasta confirmar físicamente la orientación y el táctil.
+El firmware principal aplica `YarumoDisplay::mirrorHorizontal(bus, true)` después de iniciar el LCD; el código del controlador se encuentra en [`yarumo_display.h`](./firmware/yarumo_lector_s3/yarumo_display.h). No se usa `setRotation(5)` ni se gira la imagen.
+
+El diagnóstico arranca con el espejo X activo. Para comparar **exactamente la misma orientación horizontal** con y sin reflejo, pulse brevemente **BOOT** durante su funcionamiento o envíe `M` por el Monitor Serie a 115200 baudios. Enviar `1` activa el reflejo; `0` lo desactiva. La pantalla siempre permanece horizontal.
+
+La transformación táctil `x=319-rawY; y=rawX` acompaña el reflejo X. Verifique en las cuatro esquinas la coincidencia táctil. No mantenga BOOT durante un reinicio; el pin puede poner la placa en modo de descarga.
 
 ### Reloj offline opcional: DS3231
 
