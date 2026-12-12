@@ -40,13 +40,23 @@ jobs:
           cp yarumo-acceso/firmware/yarumo_lector_s3/config.example.h \
              yarumo-acceso/firmware/yarumo_lector_s3/config.h
 
-      - name: Compilar firmware ESP32-S3
+      - name: Verificar contratos del firmware y la plataforma
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd yarumo-acceso
+          npm test
+
+      - name: Compilar firmware y diagnostico ESP32-S3
         shell: bash
         run: |
           set -euo pipefail
           URL='https://espressif.github.io/arduino-esp32/package_esp32_index.json'
-          arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3 \
-            --additional-urls "$URL" \
-            --warnings all \
-            yarumo-acceso/firmware/yarumo_lector_s3
+          for sketch in yarumo_lector_s3 diagnostico_waveshare_s3; do
+            echo "Compilando $sketch"
+            arduino-cli compile \
+              --fqbn esp32:esp32:esp32s3 \
+              --additional-urls "$URL" \
+              --warnings all \
+              "yarumo-acceso/firmware/$sketch"
+          done
