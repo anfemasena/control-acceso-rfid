@@ -1,7 +1,7 @@
 /*
  * Yarumo Acceso - DIAGNOSTICO DE BANCO
  * Waveshare ESP32-S3-Touch-LCD-1.47 + AS608 UART + DS3231 opcional.
- * SIN claves Wi-Fi, SIN API, SIN huellas almacenadas, SIN cambios en LittleFS.
+ * SIN claves Wi-Fi, SIN API, SIN huellas almacenadas, SIN escritura en flash.
  * Comprueba 320x172 horizontal, tactil, sensor AS608 y RTC.
  */
 #include <Arduino.h>
