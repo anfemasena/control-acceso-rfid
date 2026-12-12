@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const state={me:null,people:[],devices:[],enrollments:[],admins:[],report:[]};
-const pages={dashboard:'Resumen general',people:'Personas',devices:'Dispositivos',enrollments:'Gestión de huellas',reports:'Reportes y registros',admins:'Administradores'};
+const state={me:null,people:[],devices:[],enrollments:[],admins:[],report:[],services:[],config:null,selectedPeople:new Set(),selectedServices:new Set(),configLoad:0};
+const pages={dashboard:'Resumen general',people:'Personas',devices:'Dispositivos',enrollments:'Gestión de huellas',services:'Servicios y asignaciones',reports:'Reportes y registros',admins:'Administradores'};
 function cookie(n){return document.cookie.split('; ').find(x=>x.startsWith(n+'='))?.slice(n.length+1)||'';}
 async function api(url,opts={}){
  const headers={'Accept':'application/json',...(opts.body?{'Content-Type':'application/json'}:{}),...(!['GET','HEAD'].includes(opts.method||'GET')?{'X-CSRF-Token':cookie('ya_csrf')}:{}),...opts.headers};
@@ -30,10 +30,10 @@ function fillOptions(id,values,first){const select=$(id);select.replaceChildren(
 function showAuth(){state.me=null;$('application').hidden=true;$('auth').hidden=false;}
 async function openApp(){state.me=await api('/api/me');$('auth').hidden=true;$('application').hidden=false;
  $('organization-label').textContent=state.me.organization.toUpperCase()+' / ESPACIO PRIVADO';$('account-name').textContent=state.me.name;$('account-email').textContent=state.me.email;$('avatar').textContent=state.me.name[0]?.toUpperCase()||'A';
- $('create-admin').hidden=state.me.role!=='owner';await navigate('dashboard');}
+ $('create-admin').hidden=state.me.role!=='owner';$('services-nav').hidden=!state.me.modular;await navigate('dashboard');}
 async function navigate(id){$('page-title').textContent=pages[id];document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==`page-${id}`);
  document.querySelectorAll('[data-page]').forEach(p=>p.classList.toggle('current',p.dataset.page===id));
- const loaders={dashboard:loadDashboard,people:loadPeople,devices:loadDevices,enrollments:loadEnrollments,reports:loadReports,admins:loadAdmins};
+ const loaders={dashboard:loadDashboard,people:loadPeople,devices:loadDevices,enrollments:loadEnrollments,services:loadServices,reports:loadReports,admins:loadAdmins};
  try{await loaders[id]();}catch(e){notify(e.message,true)}
 }
 async function loadDashboard(){const d=await api('/api/dashboard');['people','devices','today','denied'].forEach(k=>$(`metric-${k}`).textContent=d[k]);
@@ -62,6 +62,53 @@ async function loadEnrollments(){const [p,d,e]=await Promise.all([api('/api/peop
   if(!confirm('El lector borrará la plantilla biométrica de esta casilla. ¿Continuar?'))return;
   await api(`/api/enrollments/${x.id}/remove`,{method:'POST'});await loadEnrollments();notify('Orden de borrado enviada al lector.');
  },true)]));}
+const serviceLabels={attendance:'Asistencia',access:'Acceso',meal:'Refrigerios',loan:'Préstamos',delivery:'Entregas',enrollment:'Registro de personas'};
+function configPicker(target,items,selected,kind){
+ const box=$(target);box.replaceChildren();const count=kind==='person'?'config-person-count':'config-service-count';
+ $(count).textContent='('+selected.size+' seleccionados)';
+ for(const item of items){
+  const label=document.createElement('label'),check=document.createElement('input'),caption=document.createElement('span');
+  check.type='checkbox';check.checked=selected.has(item.id);check.disabled=state.me.role!=='owner'||!item.active;
+  caption.textContent=kind==='person'?item.name+' · '+item.code:item.name+' · '+(serviceLabels[item.kind]||item.kind);
+  if(!item.active)caption.textContent+=' (inactivo)';
+  check.addEventListener('change',()=>{if(check.checked)selected.add(item.id);else selected.delete(item.id);$(count).textContent='('+selected.size+' seleccionados)';});
+  label.append(check,caption);box.append(label);
+ }
+}
+function renderConfigPeople(){
+ const q=$('config-person-search').value.trim().toLocaleLowerCase('es');
+ const all=state.people.filter(p=>p.active && (p.name+' '+p.code).toLocaleLowerCase('es').includes(q));
+ configPicker('config-people-list',all.slice(0,100),state.selectedPeople,'person');
+ $('config-person-hint').textContent=all.length>100?'Primeras 100 coincidencias de '+all.length+'. Usa la búsqueda para localizar otras personas.':all.length+' coincidencias.';
+}
+async function loadServices(){
+ if(!state.me.modular)return;
+ const [sv,dev,pe]=await Promise.all([api('/api/services'),api('/api/devices'),api('/api/people')]);
+ state.services=sv.items;state.devices=dev.items;state.people=pe.items;
+ table('services-list',['Servicio','Tipo','Estado'],sv.items.map(x=>[x.name,serviceLabels[x.kind]||x.kind,status(x.active?'Activo':'Inactivo',x.active?'':'off')]));
+ const previous=$('config-device').value;
+ fillOptions('config-device',state.devices.filter(d=>d.active),'Seleccione un terminal');
+ if(state.devices.some(d=>d.active&&d.id===previous))$('config-device').value=previous;
+ await loadDeviceConfiguration();
+}
+async function loadDeviceConfiguration(){
+ const seq=++state.configLoad,id=$('config-device').value;
+ state.config=null;$('config-fields').disabled=true;$('config-save').disabled=true;
+ state.selectedPeople=new Set();state.selectedServices=new Set();
+ $('config-people-list').replaceChildren();$('config-services-list').replaceChildren();
+ $('config-person-count').textContent='';$('config-service-count').textContent='';$('config-person-hint').textContent='';
+ $('config-revision').textContent='Configuración';$('config-person-search').value='';
+ if(!id)return;
+ const d=await api('/api/devices/'+encodeURIComponent(id)+'/config');
+ if(seq!==state.configLoad||$('config-device').value!==id)return;
+ state.config=d;
+ state.selectedPeople=new Set(d.personIds.filter(id=>state.people.some(p=>p.id===id&&p.active)));
+ state.selectedServices=new Set(d.serviceIds.filter(id=>state.services.some(s=>s.id===id&&s.active)));
+ $('config-reader').value=d.reader_kind;$('config-capacity').value=d.reader_capacity??'';
+ $('config-revision').textContent='Revisión '+d.config_revision;
+ configPicker('config-services-list',state.services.filter(s=>s.active),state.selectedServices,'service');renderConfigPeople();
+ $('config-fields').disabled=state.me.role!=='owner';$('config-save').disabled=state.me.role!=='owner';
+}
 function reportsUrl(csv=false){const f=new FormData($('filter-reports'));const params=new URLSearchParams();
  for(const [k,v] of f)if(v)params.set(k,v);if(csv)params.set('format','csv');return '/api/reports?'+params;}
 async function loadReports(){const [d,r]=await Promise.all([api('/api/devices'),api(reportsUrl())]);state.devices=d.items;state.report=r.items;
@@ -87,6 +134,16 @@ function setup(){
  wireForm('create-device',async form=>{const value=await api('/api/devices',{method:'POST',body:JSON.stringify(formBody(form))});form.reset();await loadDevices();showToken(value.token);notify('Dispositivo creado; conserve su token.');});
  $('copy-token').addEventListener('click',async()=>{await navigator.clipboard.writeText($('device-token').textContent);notify('Token copiado. Almacénelo de forma segura.');});
  wireForm('create-enrollment',async form=>{const b=formBody(form);b.slot=Number(b.slot);await api('/api/enrollments',{method:'POST',body:JSON.stringify(b)});await loadEnrollments();notify('Solicitud enviada. El lector capturará la huella dos veces.');});
+ wireForm('create-service',async form=>{if(!state.me?.modular)return;await api('/api/services',{method:'POST',body:JSON.stringify(formBody(form))});form.reset();await loadServices();notify('Servicio creado.');});
+ $('config-device').addEventListener('change',()=>loadDeviceConfiguration().catch(e=>notify(e.message,true)));
+ $('config-person-search').addEventListener('input',()=>{if(state.config)renderConfigPeople();});
+ wireForm('configure-device',async()=>{
+  if(!state.config||state.me.role!=='owner')throw Error('No hay terminal disponible para editar');
+  if(!confirm('¿Guardar la configuración y las asignaciones completas de este terminal?'))return;
+  const v=$('config-capacity').value;
+  await api('/api/devices/'+state.config.id+'/config',{method:'PATCH',body:JSON.stringify({readerKind:$('config-reader').value,readerCapacity:v===''?null:Number(v),serviceIds:[...state.selectedServices],personIds:[...state.selectedPeople]})});
+  await loadDeviceConfiguration();notify('Configuración guardada en el servidor. La sincronización con el firmware todavía está pendiente.');
+ });
  wireForm('filter-reports',async()=>{await loadReports()});
  $('export-reports').addEventListener('click',async()=>{try{const b=await api(reportsUrl(true),{binary:true});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download='yarumo-acceso-reporte.csv';a.click();URL.revokeObjectURL(u);}catch(e){notify(e.message,true)}});
  wireForm('create-admin',async form=>{await api('/api/admins',{method:'POST',body:JSON.stringify(formBody(form))});form.reset();await loadAdmins();notify('Administrador añadido a tu organización.');});
