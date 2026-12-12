@@ -67,7 +67,9 @@ int request(const String &path,const String &method,const String &payload,String
  if(!http.begin(client,String(SERVER_BASE)+path)){
    YarumoUI::setBackendStatus(-2);return -2;
  }
- http.setTimeout(11000);
+ // Limite defensivo: si el servidor no responde, no inmovilizar el LCD por 11 s.
+ http.setConnectTimeout(2500);
+ http.setTimeout(3500);
  http.addHeader("Authorization",String("Bearer ")+DEVICE_TOKEN);
  http.addHeader("Accept","application/json");
  if(method=="POST")http.addHeader("Content-Type","application/json");
