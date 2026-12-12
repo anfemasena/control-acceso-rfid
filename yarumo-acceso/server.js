@@ -9,8 +9,14 @@ const PORT = Number(process.env.PORT || 3101);
 const DATABASE_URL = process.env.YARUMO_DATABASE_URL;
 const REGISTRATION_CODE = process.env.YARUMO_REGISTRATION_CODE;
 const WEB_DIR = path.join(__dirname, 'web');
-const PG_SSL = process.env.YARUMO_DB_SSL === 'require' ? { rejectUnauthorized: true, ca: process.env.YARUMO_DB_CA_CERT || undefined } : undefined;
-const pool = DATABASE_URL ? new (require('pg').Pool)({connectionString:DATABASE_URL, ssl:PG_SSL}) : null;
+const DB_SCHEMA = process.env.YARUMO_DB_SCHEMA || '';
+const MODULAR = DB_SCHEMA === 'yarumo';
+if(DB_SCHEMA && !MODULAR)throw Error('Esquema Yarumo inválido');
+const SERVICE_KINDS=['attendance','access','meal','loan','delivery','enrollment'];
+const READER_KINDS=['as608','fingerprint_other','rfid','qr','mixed'];
+const PG_SSL = MODULAR || process.env.YARUMO_DB_SSL === 'require' ? { rejectUnauthorized: true, ca: process.env.YARUMO_DB_CA_CERT || undefined } : undefined;
+const pool = DATABASE_URL ? new (require('pg').Pool)({connectionString:DATABASE_URL, ssl:PG_SSL,max:4,connectionTimeoutMillis:6000,idleTimeoutMillis:30000}) : null;
+if(pool)pool.on('error',()=>console.error('Conexión PostgreSQL interrumpida'));
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const LOGIN_FAILURES = new Map();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -58,6 +64,12 @@ async function tx(fn){const c=await pool.connect();try{await c.query('BEGIN');co
 async function initialize(){
   if(!DATABASE_URL)throw Error('YARUMO_DATABASE_URL obligatorio: use PostgreSQL NUEVO, no el de Fátima');
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
+  if(MODULAR){
+    if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AS ready");
+    if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
+    return;
+  }
   const schema=fs.readFileSync(path.join(__dirname,'schema.sql'),'utf8');
   await pool.query(schema);
 }
@@ -108,7 +120,11 @@ async function serveStatic(req,res,pathname){
 async function handle(req,res){
   const u=new URL(req.url,'http://localhost'); const method=req.method,route=u.pathname;
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
-  if(method==='GET'&&route==='/api/health')return json(res,200,{ok:true,service:'yarumo-acceso',version:'0.1.0'});
+  if(method==='GET'&&route==='/api/health'){
+    try{if(!pool)throw Error('db');await pool.query('SELECT 1');
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.2.0':'0.1.0',database:'ready'});
+    }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
+  }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.
   if(!['GET','HEAD'].includes(method))guardOrigin(req);
   if(method==='POST'&&route==='/api/register'){
@@ -141,10 +157,27 @@ async function handle(req,res){
   }
   if(method==='GET'&&route==='/api/me'){
     const s=await session(req);if(!s)return json(res,401,{error:'Sin sesión'});
-    return json(res,200,{name:s.name,email:s.email,role:s.role,organization:s.organization});
+    return json(res,200,{name:s.name,email:s.email,role:s.role,organization:s.organization,modular:MODULAR});
   }
   if(route.startsWith('/api/device/')){
     const dev=await deviceAuth(req);
+    if(MODULAR && method==='GET'&&route==='/api/device/config'){
+      const config=await tx(async c=>{
+        const d=await c.query('SELECT id,name,reader_kind,reader_capacity,config_revision FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR SHARE',[dev.id,dev.org_id]);
+        if(!d.rowCount)fail(401,'Dispositivo sin autorización');
+        const services=await c.query("SELECT s.id,s.name,s.kind FROM ya_device_services ds JOIN ya_services s ON (s.id,s.org_id)=(ds.service_id,ds.org_id) WHERE ds.device_id=$1 AND ds.org_id=$2 AND ds.active AND s.active ORDER BY s.name",[dev.id,dev.org_id]);
+        const people=await c.query("SELECT count(*)::int AS n FROM ya_device_assignments a JOIN ya_people p ON (p.id,p.org_id)=(a.person_id,a.org_id) WHERE a.device_id=$1 AND a.org_id=$2 AND a.active AND p.active",[dev.id,dev.org_id]);
+        return {...d.rows[0],services:services.rows,assignedPeople:people.rows[0].n};
+      });
+      await pool.query('UPDATE ya_devices SET last_seen_at=now() WHERE id=$1 AND org_id=$2',[dev.id,dev.org_id]);
+      return json(res,200,config);
+    }
+    if(MODULAR && method==='GET'&&route==='/api/device/people'){
+      const after=u.searchParams.get('after');if(after)uuidValue(after);
+      const q=await pool.query("SELECT p.id,p.name,p.code FROM ya_device_assignments a JOIN ya_people p ON (p.id,p.org_id)=(a.person_id,a.org_id) JOIN ya_devices d ON (d.id,d.org_id)=(a.device_id,a.org_id) WHERE a.device_id=$1 AND a.org_id=$2 AND a.active AND p.active AND d.active AND ($3::uuid IS NULL OR p.id>$3::uuid) ORDER BY p.id LIMIT 101",[dev.id,dev.org_id,after]);
+      const items=q.rows.slice(0,100);
+      return json(res,200,{items,nextCursor:q.rows.length>100?items[99].id:null});
+    }
     if(method==='GET'&&route==='/api/device/commands'){
       const r=await tx(async c=>{
         const q=await c.query(`SELECT c.id,c.kind,e.slot,p.name AS person
@@ -218,6 +251,56 @@ async function handle(req,res){
     return json(res,200,{ok:true},{'Set-Cookie':[sessionCookie(req,'',0),csrfCookie(req,'',0)]});
   }
   const s=await auth(req); const org=s.org_id;
+  if(MODULAR && method==='GET'&&route==='/api/services'){
+    const q=await pool.query('SELECT id,name,kind,active FROM ya_services WHERE org_id=$1 ORDER BY name',[org]);
+    return json(res,200,{items:q.rows});
+  }
+  if(MODULAR && method==='POST'&&route==='/api/services'){
+    const b=await body(req), name=requireLength(b.name,2,100,'Servicio');
+    if(!SERVICE_KINDS.includes(b.kind))fail(400,'Tipo de servicio inválido');
+    const service=await tx(async c=>{
+      const q=await c.query('INSERT INTO ya_services(org_id,name,kind) VALUES($1,$2,$3) RETURNING id,name,kind,active',[org,name,b.kind]);
+      await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,'service.create',$3)",[org,s.admin_id,q.rows[0].id]);
+      return q.rows[0];
+    });
+    return json(res,201,service);
+  }
+  const dc=route.match(/^\/api\/devices\/([0-9a-f-]+)\/config$/i);
+  if(MODULAR && dc && method==='GET'){
+    const id=uuidValue(dc[1]);
+    const config=await tx(async c=>{
+      const d=await c.query('SELECT id,name,reader_kind,reader_capacity,config_revision FROM ya_devices WHERE id=$1 AND org_id=$2 FOR SHARE',[id,org]);
+      if(!d.rowCount)fail(404,'Dispositivo no encontrado');
+      const services=await c.query('SELECT service_id FROM ya_device_services WHERE device_id=$1 AND org_id=$2 AND active ORDER BY service_id',[id,org]);
+      const people=await c.query('SELECT person_id FROM ya_device_assignments WHERE device_id=$1 AND org_id=$2 AND active ORDER BY person_id',[id,org]);
+      return {...d.rows[0],serviceIds:services.rows.map(x=>x.service_id),personIds:people.rows.map(x=>x.person_id)};
+    });
+    return json(res,200,config);
+  }
+  if(MODULAR && dc && method==='PATCH'){
+    if(s.role!=='owner')fail(403,'Solo el titular puede cambiar la configuración del terminal');
+    const id=uuidValue(dc[1]),b=await body(req,100000);
+    const list=(v,max)=>{if(!Array.isArray(v)||v.length>max)fail(400,'Lista de asignaciones inválida');return [...new Set(v.map(uuidValue))];};
+    if(!READER_KINDS.includes(b.readerKind))fail(400,'Lector inválido');
+    if(b.readerCapacity!==null&&(!Number.isInteger(b.readerCapacity)||b.readerCapacity<1||b.readerCapacity>100000))fail(400,'Capacidad inválida');
+    const serviceIds=list(b.serviceIds,50), personIds=list(b.personIds,2000);
+    if(b.readerKind==='as608'&&b.readerCapacity!==null&&personIds.length>b.readerCapacity)fail(400,'Personas asignadas superan la capacidad declarada del lector');
+    const config=await tx(async c=>{
+      const dev=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR UPDATE',[id,org]);
+      if(!dev.rowCount)fail(404,'Dispositivo no disponible');
+      const sv=await c.query('SELECT id FROM ya_services WHERE org_id=$1 AND active AND id=ANY($2::uuid[]) FOR SHARE',[org,serviceIds]);
+      const pe=await c.query('SELECT id FROM ya_people WHERE org_id=$1 AND active AND id=ANY($2::uuid[]) FOR SHARE',[org,personIds]);
+      if(sv.rowCount!==serviceIds.length||pe.rowCount!==personIds.length)fail(400,'Servicio o persona no disponible en esta organización');
+      await c.query('UPDATE ya_device_services SET active=false WHERE device_id=$1 AND org_id=$2 AND active',[id,org]);
+      await c.query('UPDATE ya_device_assignments SET active=false WHERE device_id=$1 AND org_id=$2 AND active',[id,org]);
+      await c.query('INSERT INTO ya_device_services(org_id,device_id,service_id,active) SELECT $1,$2,x,true FROM unnest($3::uuid[]) x ON CONFLICT(device_id,service_id) DO UPDATE SET active=true',[org,id,serviceIds]);
+      await c.query('INSERT INTO ya_device_assignments(org_id,device_id,person_id,active) SELECT $1,$2,x,true FROM unnest($3::uuid[]) x ON CONFLICT(device_id,person_id) DO UPDATE SET active=true',[org,id,personIds]);
+      const q=await c.query('UPDATE ya_devices SET reader_kind=$1,reader_capacity=$2,config_revision=config_revision+1 WHERE id=$3 AND org_id=$4 RETURNING id,reader_kind,reader_capacity,config_revision',[b.readerKind,b.readerCapacity,id,org]);
+      await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,'device.config',$3)",[org,s.admin_id,id]);
+      return {...q.rows[0],serviceIds,personIds};
+    });
+    return json(res,200,config);
+  }
   if(method==='GET'&&route==='/api/dashboard'){
     const [people,devices,today,denied,latest]=await Promise.all([
       pool.query('SELECT count(*)::int AS n FROM ya_people WHERE org_id=$1 AND active=true',[org]),
