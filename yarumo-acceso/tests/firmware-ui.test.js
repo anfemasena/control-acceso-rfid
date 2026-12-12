@@ -104,6 +104,8 @@ test("reflejo horizontal MADCTL mantiene la orientacion base 1 y el tactil X", (
   const display = fs.readFileSync(path.join(folder, "yarumo_display.h"), "utf8");
   assert.match(display, /LANDSCAPE_NORMAL = 0x60/);
   assert.match(display, /LANDSCAPE_MIRRORED_X = 0xE0/);
+  assert.match(display, /YARUMO_MADCTL_CMD = 0x36/);
+  assert.doesNotMatch(display, /(?:constexpr|const)\s+uint8_t\s+ST7789_MADCTL\s*=/);
   assert.match(diagnosticFile(), /mirrorX=!mirrorX/);
   function diagnosticFile() {
     return fs.readFileSync(path.resolve(folder,
