@@ -29,6 +29,9 @@ namespace YarumoUI {
   static volatile bool touchIRQ = false;
   static bool portalOn = false, routesReady = false, applyCredentials = false;
   static bool sensorOK = false, wasConnected = false;
+  static bool firmwareConfigured = false, statusDirty = true;
+  // 0: sin comprobar; 1: API confirmada; 2: credenciales incorrectas; 3: error.
+  static uint8_t apiState = 0;
   static volatile bool ntpPending = false;
   static void onNtpSync(struct timeval *) { ntpPending = true; }
   static String ssid, password, apSSID, apPassword, nextSSID, nextPassword;
@@ -138,10 +141,9 @@ namespace YarumoUI {
     button(13,104,294,50,"CONFIGURAR WIFI");
   }
   static void idle(bool force=false) {
-    if (mode!=Mode::IDLE || force) {
-      mode=Mode::IDLE; header();
+    if (mode!=Mode::IDLE || force || statusDirty) {
+      mode=Mode::IDLE; statusDirty=false; header();
       label(14,52,"REGISTRO DE ASISTENCIA",MUTED,1);
-      label(14,137,"ACERQUE SU HUELLA",PALE,1);
       lcd->drawRoundRect(247,125,63,35,7,GREEN);
       label(256,137,"RED",GREEN,2);
       oldClock="";
@@ -154,9 +156,15 @@ namespace YarumoUI {
     lcd->fillRect(54,68,252,48,DARK);
     label(55,72,now.substring(0,5),PALE,5);
     label(229,87,now.substring(6),ORANGE,2);
-    lcd->fillRect(14,118,205,13,DARK);
-    label(14,119,sensorOK?"WIFI OK  -  SENSOR OK":"WIFI OK  -  REVISAR AS608",
-          sensorOK?GREEN:ORANGE,1);
+    lcd->fillRect(14,118,228,14,DARK);
+    String api = !firmwareConfigured ? "API: SIN TOKEN O CA" :
+                 apiState==1 ? "API: CONECTADA" :
+                 apiState==2 ? "API: NO AUTORIZADA" :
+                 apiState==3 ? "API: NO DISPONIBLE" : "API: COMPROBANDO";
+    label(14,119,api,apiState==1?GREEN:ORANGE,1);
+    lcd->fillRect(14,136,225,14,DARK);
+    label(14,137,sensorOK?"AS608 OK - ACERQUE SU HUELLA":"AS608 NO DISPONIBLE",
+          sensorOK?PALE:RED,1);
     if(!hasClock())label(55,111,"Sin hora: esperando NTP",ORANGE,1);
   }
   static void notice(const String &title,const String &detail,uint16_t color=PALE) {
@@ -292,7 +300,12 @@ La red temporal de configuracion se apaga al conectar.</small></p></body></html>
     WiFi.setAutoReconnect(true);
     connectStation();
   }
-  static void setSensorReady(bool ready) { sensorOK=ready; }
+  static void setSensorReady(bool ready) { sensorOK=ready; statusDirty=true; }
+  static void setFirmwareConfigured(bool ready) { firmwareConfigured=ready; statusDirty=true; }
+  static void setBackendStatus(int status) {
+    uint8_t next = status==200 ? 1 : (status==401 || status==403 ? 2 : 3);
+    if(next!=apiState){ apiState=next; statusDirty=true; }
+  }
   static bool portalActive() { return portalOn; }
   static void tick() {
     // El callback SNTP ocurre en otra tarea; escribir I2C solo en el loop.
@@ -336,6 +349,8 @@ La red temporal de configuracion se apaga al conectar.</small></p></body></html>
       wasConnected=true;
     }else if(!connected&&wasConnected){
       wasConnected=false;
+      apiState=0;
+      statusDirty=true;
     }
     if(!connected && !ssid.isEmpty() && millis()-lastRetry>RETRY_MS)connectStation();
     // Respetar bienvenida y notificaciones antes de pasar a reposo.
