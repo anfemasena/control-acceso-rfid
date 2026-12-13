@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const state={me:null,people:[],devices:[],enrollments:[],admins:[],report:[],services:[],config:null,selectedPeople:new Set(),selectedServices:new Set(),configLoad:0};
-const pages={dashboard:'Resumen general',people:'Personas',devices:'Dispositivos',enrollments:'Gestión de huellas',services:'Servicios y asignaciones',ota:'Firmware OTA remota',reports:'Reportes y registros',admins:'Administradores'};
+const pages={dashboard:'Resumen general',people:'Personas',fields:'Diseñador de campos',devices:'Dispositivos',enrollments:'Gestión de huellas',services:'Servicios y asignaciones',ota:'Firmware OTA remota',reports:'Reportes y registros',admins:'Administradores'};
 function cookie(n){return document.cookie.split('; ').find(x=>x.startsWith(n+'='))?.slice(n.length+1)||'';}
 async function api(url,opts={}){
  const headers={'Accept':'application/json',...(opts.body?{'Content-Type':'application/json'}:{}),...(!['GET','HEAD'].includes(opts.method||'GET')?{'X-CSRF-Token':cookie('ya_csrf')}:{}),...opts.headers};
@@ -27,18 +27,18 @@ function action(label,onClick,critical=false){const b=document.createElement('bu
 function datetime(x){return x?new Date(x).toLocaleString('es-CO',{timeZone:'America/Bogota',dateStyle:'medium',timeStyle:'short'}):'—';}
 function formBody(form){return Object.fromEntries(new FormData(form).entries());}
 function fillOptions(id,values,first){const select=$(id);select.replaceChildren();if(first){const o=document.createElement('option');o.value='';o.textContent=first;select.append(o)}values.forEach(item=>{const o=document.createElement('option');o.value=item.id;o.textContent=item.name;select.append(o)});}
-function showAuth(){state.me=null;$('application').hidden=true;$('auth').hidden=false;}
-async function openApp(){state.me=await api('/api/me');$('auth').hidden=true;$('application').hidden=false;
+function showAuth(){resetUniversal();state.me=null;$('application').hidden=true;$('auth').hidden=false;}
+async function openApp(){state.me=await api('/api/me');resetUniversal();$('fields-nav').hidden=!universalAllowed();$('legacy-people-panel').hidden=universalAllowed();$('universal-people-panel').hidden=!universalAllowed();$('auth').hidden=true;$('application').hidden=false;
  $('organization-label').textContent=state.me.organization.toUpperCase()+' / ESPACIO PRIVADO';$('account-name').textContent=state.me.name;$('account-email').textContent=state.me.email;$('avatar').textContent=state.me.name[0]?.toUpperCase()||'A';
  $('create-admin').hidden=state.me.role!=='owner';$('services-nav').hidden=!state.me.modular;$('ota-nav').hidden=!state.me.modular||state.me.role!=='owner';$('pair-device-panel').hidden=!state.me.modular||state.me.role!=='owner';$('legacy-device').open=!state.me.modular;await navigate('dashboard');}
 async function navigate(id){$('page-title').textContent=pages[id];document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==`page-${id}`);
  document.querySelectorAll('[data-page]').forEach(p=>p.classList.toggle('current',p.dataset.page===id));
- const loaders={dashboard:loadDashboard,people:loadPeople,devices:loadDevices,enrollments:loadEnrollments,services:loadServices,ota:loadOta,reports:loadReports,admins:loadAdmins};
+ const loaders={dashboard:loadDashboard,people:loadPeople,fields:loadUniversalFields,devices:loadDevices,enrollments:loadEnrollments,services:loadServices,ota:loadOta,reports:loadReports,admins:loadAdmins};
  try{await loaders[id]();}catch(e){notify(e.message,true)}
 }
 async function loadDashboard(){const d=await api('/api/dashboard');['people','devices','today','denied'].forEach(k=>$(`metric-${k}`).textContent=d[k]);
  table('latest-events',['Fecha','Persona','Dispositivo','Movimiento','Resultado'],d.recent.map(x=>[datetime(x.occurred_at),x.person||'No identificado',x.device,x.movement,status(x.allowed?'Permitido':'Denegado',x.allowed?'':'off')]));}
-async function loadPeople(){const d=await api('/api/people');state.people=d.items;
+async function loadPeople(){if(universalAllowed())return loadUniversalPeople();const d=await api('/api/people');state.people=d.items;
  table('people-list',['Persona','Código','Estado','Registro','Acción'],d.items.map(x=>[x.name,x.code,status(x.active?'Activo':'Inactivo',x.active?'':'off'),datetime(x.created_at),action(x.active?'Desactivar':'Activar',async()=>{
   if(!confirm(`${x.active?'Desactivar':'Activar'} a ${x.name}?`))return;
   await api(`/api/people/${x.id}`,{method:'PATCH',body:JSON.stringify({active:!x.active})});await loadPeople();
@@ -133,6 +133,7 @@ async function loadAdmins(){const r=await api('/api/admins');state.admins=r.item
 function showToken(token){$('device-token').textContent=token;$('one-time-token').hidden=false;}
 function wireForm(id,fn){$(id).addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button[type=submit]');button.disabled=true;try{await fn(form);}catch(err){if(id==='login-form'||id==='register-form')authNotify(err.message,true);else notify(err.message,true);}finally{button.disabled=false;}})}
 function setup(){
+ setupUniversalPeople();
  wireForm('login-form',async form=>{const value=await api('/api/login',{method:'POST',body:JSON.stringify(formBody(form))});if(!value.csrf)throw Error('Falta código CSRF');await openApp();});
  wireForm('register-form',async form=>{await api('/api/register',{method:'POST',body:JSON.stringify(formBody(form))});authNotify('Espacio creado. Ahora inicia sesión.',false);$('switch-auth').click();});
  $('switch-auth').addEventListener('click',()=>{const switching=$('register-form').hidden;$('register-form').hidden=!switching;$('login-form').hidden=switching;
