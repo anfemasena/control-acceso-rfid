@@ -109,6 +109,7 @@ function makePeopleApi({pool,tx,body,json,uuid,uuidValue,personCode,requireLengt
   });
   return json(res,id?200:201,r);
  }
+ const bulk=require('./people-bulk').bulkApi({pool,tx,body,json,uuid,personCode,requireLength,normalizedData,fields,lock,personColumns,audit});
  return async function peopleApi(req,res,s,route,method,u){
   const org=s.org_id;
   const fm=route.match(/^\/api\/person-fields\/([0-9a-f-]+)$/i);
@@ -117,6 +118,7 @@ function makePeopleApi({pool,tx,body,json,uuid,uuidValue,personCode,requireLengt
   if(method==='POST'&&route==='/api/people')return savePerson(req,res,s,null,true);
   if(method==='PATCH'&&lm)return savePerson(req,res,s,uuidValue(lm[1]),true);
   owner(s);
+  if(['/api/person-records/template','/api/person-records/export','/api/person-records/preview','/api/person-records/import'].includes(route))return bulk(req,res,s,route,method);
   if(method==='GET'&&route==='/api/person-fields')return json(res,200,{items:await fields(pool,org),types:TYPES,maxFields:MAX_FIELDS});
   if((method==='POST'&&route==='/api/person-fields')||(method==='PATCH'&&fm)){
    const b=await body(req,24000),id=fm?uuidValue(fm[1]):null;
