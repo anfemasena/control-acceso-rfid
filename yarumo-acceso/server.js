@@ -67,7 +67,7 @@ async function initialize(){
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
   if(MODULAR){
     if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
-    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AS ready");
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AND to_regclass('ya_activity_scans') IS NOT NULL AS ready");
     if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
     return;
   }
@@ -245,6 +245,7 @@ async function serveStatic(req,res,pathname){
 }
 const peopleApi=require('./people').makePeopleApi({pool,tx,body,json,uuid,uuidValue,personCode,requireLength});
 const workflowApi=require('./workflows').makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength});
+const activityDeviceApi=require('./workflows').makeActivityDeviceApi({pool,tx,body,json,uuidValue,rate:pairRate});
 async function handle(req,res){
   const u=new URL(req.url,'http://localhost'); const method=req.method,route=u.pathname;
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
@@ -325,6 +326,7 @@ async function handle(req,res){
   if(route.startsWith('/api/device/')){
     const dev=await deviceAuth(req);
     if(MODULAR&&route.startsWith('/api/device/ota/'))return otaDevice(req,res,dev,route,method);
+    if(MODULAR&&(route==='/api/device/activities'||route.startsWith('/api/device/activities/')))return activityDeviceApi(req,res,dev,route,method);
     if(MODULAR && method==='GET'&&route==='/api/device/config'){
       const config=await tx(async c=>{
         const d=await c.query('SELECT id,name,reader_kind,reader_capacity,config_revision FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR SHARE',[dev.id,dev.org_id]);
