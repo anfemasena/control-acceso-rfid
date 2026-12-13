@@ -90,12 +90,17 @@ function buildPlan({fields,existing,csv,mode,normalizedData,personCode,requireLe
  return {rows,errors,hash,total:parsed.length-1,created:rows.filter(r=>!r.id).length,updated:rows.filter(r=>r.id).length};
 }
 function bulkApi({pool,tx,body,json,uuid,personCode,requireLength,normalizedData,fields,lock,personColumns,audit}){
+ async function boundedRecords(c,org,order){
+   const q=await c.query("SELECT count(*)::int AS n,coalesce(sum(octet_length(custom_data::text)),0)::bigint AS bytes FROM ya_people WHERE org_id=$1",[org]);
+   if(q.rows[0].n>MAX_EXISTING||Number(q.rows[0].bytes)>16*1024*1024)bad('Base superior al límite de procesamiento por lote (10000 personas / 16 MiB de datos personalizados)',409);
+   return (await c.query('SELECT '+personColumns+' FROM ya_people WHERE org_id=$1 ORDER BY '+order+' LIMIT $2',[org,MAX_EXISTING+1])).rows;
+ }
  return async function(req,res,s,route,method){
   const org=s.org_id;if(s.role!=='owner')bad('Solo el titular puede gestionar importaciones',403);
   if(method==='GET'&&['/api/person-records/template','/api/person-records/export'].includes(route)){
    const out=await tx(async c=>{
     await lock(c,org);const fs=await fields(c,org);
-    const r=route.endsWith('/template')?[]:(await c.query('SELECT '+personColumns+' FROM ya_people WHERE org_id=$1 ORDER BY lower(name),id LIMIT $2',[org,MAX_EXISTING+1])).rows;
+    const r=route.endsWith('/template')?[]:await boundedRecords(c,org,'lower(name),id');
     if(r.length>MAX_EXISTING)bad('Exportación limitada a '+MAX_EXISTING+' personas',409);
     return csvExport(fs,r);
    });
@@ -107,7 +112,7 @@ function bulkApi({pool,tx,body,json,uuid,personCode,requireLength,normalizedData
    const commit=route.endsWith('/import');
    const result=await tx(async c=>{
     await lock(c,org);const fs=await fields(c,org);
-    const existing=(await c.query('SELECT '+personColumns+' FROM ya_people WHERE org_id=$1 ORDER BY id LIMIT $2',[org,MAX_EXISTING+1])).rows;
+    const existing=await boundedRecords(c,org,'id');
     if(existing.length>MAX_EXISTING)bad('Importación limitada a organizaciones de hasta '+MAX_EXISTING+' personas',409);
     const plan=buildPlan({fields:fs,existing,csv:b.csv,mode:b.mode,normalizedData,personCode,requireLength});
     if(commit){
