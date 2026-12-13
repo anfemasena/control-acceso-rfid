@@ -1,0 +1,13 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {compileFilters,sessionTimes,participantStatus}=require('../workflows');
+const f={id:'11111111-1111-4111-8111-111111111111',label:'Tipo',kind:'select',active:true,options:['A','B']};
+const age={id:'22222222-2222-4222-8222-222222222222',label:'Edad',kind:'integer',active:true,options:[]};
+const multi={id:'33333333-3333-4333-8333-333333333333',label:'Etiquetas',kind:'multi',active:true,options:['Uno','Dos']};
+test('nested AND/OR, range and multi selection',()=>{const args=['org'];const sql=compileFilters({op:'and',children:[{field:'active',op:'eq',value:true},{op:'or',children:[{field:f.id,op:'in',value:['A']},{field:age.id,op:'between',value:[10,20]}]},{field:multi.id,op:'has_all',value:['Uno','Dos']}]},[f,age,multi],args);for(const x of ['AND','OR','BETWEEN','@>'])assert.ok(sql.includes(x));assert.ok(args.includes('"A"'));});
+test('query values are parameters, not interpolated SQL',()=>{const args=[],v="x' OR true --";const sql=compileFilters({field:'name',op:'contains',value:v},[],args);assert.ok(!sql.includes(v));assert.equal(args[0],v);});
+test('unknown or archived fields fail closed',()=>{assert.throws(()=>compileFilters({field:'x',op:'eq',value:'A'},[f]));assert.throws(()=>compileFilters({field:f.id,op:'eq',value:'A'},[{...f,active:false}]));});
+test('wrong type/operator, invalid option, empty group and inverted interval rejected',()=>{for(const q of [{field:age.id,op:'contains',value:'x'},{field:f.id,op:'eq',value:'C'},{field:age.id,op:'between',value:[20,10]},{op:'or',children:[]}])assert.throws(()=>compileFilters(q,[f,age]));});
+const s={starts_at:'2026-12-13T12:00:00Z',late_at:'2026-12-13T12:10:00Z',absence_at:'2026-12-13T13:00:00Z',ends_at:'2026-12-13T14:00:00Z',closed_at:null};
+test('attendance status and boundary times',()=>{assert.equal(participantStatus({occurred_at:s.late_at},s,new Date()),'present');assert.equal(participantStatus({occurred_at:'2026-12-13T12:11:00Z'},s,new Date()),'late');assert.equal(participantStatus({excuse:'Permiso'},s,new Date()),'excused');assert.equal(participantStatus({},s,new Date('2026-12-13T12:30:00Z')),'pending');assert.equal(participantStatus({},s,new Date(s.absence_at)),'pending_absence');assert.equal(participantStatus({},{...s,closed_at:s.ends_at},new Date()),'absent');});
+test('session times require ordered, bounded interval',()=>{assert.equal(sessionTimes(s).length,4);assert.throws(()=>sessionTimes({...s,starts_at:s.absence_at}));});
