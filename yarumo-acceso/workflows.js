@@ -1,5 +1,6 @@
 'use strict';
 const {valueFor}=require('./people');
+const {csvExport}=require('./people-bulk');
 const bad=(message,status=400)=>{throw Object.assign(Error(message),{status});};
 const baseFields=[{id:'name',label:'Nombre',kind:'text'},{id:'code',label:'Código',kind:'text'},{id:'active',label:'Estado activo',kind:'boolean'}];
 const basic={name:'to_jsonb(p.name)',code:'to_jsonb(p.code)',active:'to_jsonb(p.active)'};
@@ -99,6 +100,31 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
   if(s.role!=='owner')bad('Solo el titular administra consultas y actividades',403);
   const org=s.org_id;
   const qm=route.match(/^\/api\/queries\/([a-f0-9-]+)$/i),am=route.match(/^\/api\/activities\/([a-f0-9-]+)$/i),sm=route.match(/^\/api\/activity-sessions\/([a-f0-9-]+)(?:\/(record|excuse|close))?$/i);
+  if(method==='GET'&&route==='/api/attendance-alerts'){
+   const q=await pool.query("SELECT a.session_id,a.person_id,a.kind,a.state,a.severity,a.created_at,a.updated_at,a.resolved_at,s.name AS session_name,p.name_snapshot AS name,p.code_snapshot AS code FROM ya_attendance_alerts a JOIN ya_activity_sessions s ON (s.id,s.org_id)=(a.session_id,a.org_id) JOIN ya_activity_participants p ON (p.session_id,p.person_id,p.org_id)=(a.session_id,a.person_id,a.org_id) WHERE a.org_id=$1 ORDER BY (a.state='open') DESC,a.updated_at DESC,a.session_id,a.person_id,a.kind LIMIT 500",[org]);
+   return json(res,200,{items:q.rows,limit:500,intervalMinutes:5});
+  }
+  const qe=route.match(/^\/api\/queries\/([a-f0-9-]+)\/export$/i),se=route.match(/^\/api\/activity-sessions\/([a-f0-9-]+)\/export$/i);
+  if(method==='GET'&&(qe||se)){
+   let csv,filename;
+   if(qe){
+    const qid=uuidValue(qe[1]);
+    csv=await tx(async c=>{await lock(c,org);const q=await getQuery(c,org,qid),fs=await fields(c,org),args=[org];
+     const where='p.org_id=$1 AND '+compileFilters(q.filters,fs,args);
+     const n=(await c.query('SELECT count(*)::int AS n,coalesce(sum(octet_length(p.custom_data::text)),0)::bigint AS bytes FROM ya_people p WHERE '+where,args)).rows[0];
+     if(n.n>2000||Number(n.bytes)>16*1024*1024)bad('Exportación limitada a 2000 personas / 16 MiB',409);
+     const r=await c.query('SELECT p.name,p.code,p.active,p.custom_data FROM ya_people p WHERE '+where+' ORDER BY lower(p.name),p.id LIMIT 2001',args);
+     return csvExport(fs,r.rows);
+    });filename='yarumo-consulta.csv';
+   }else{
+    const d=await sessionDetail(pool,org,uuidValue(se[1]));
+    const safe=v=>{const s=String(v??'');return /^[=+\-@\t\r']/.test(s)?"'"+s:s;};
+    const labels={present:'Puntual',late:'Retraso',pending:'Pendiente',pending_absence:'Posible inasistencia',absent:'Inasistencia',excused:'Justificado'};
+    const rows=[['Nombre','Código','Estado','Registro UTC','Origen','Justificación'],...d.items.map(p=>[safe(p.name),safe(p.code),labels[p.status],p.occurred_at?new Date(p.occurred_at).toISOString():'',p.source||'',safe(p.excuse)])];
+    csv='\ufeff'+rows.map(row=>row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(';')).join('\r\n')+'\r\n';filename='yarumo-asistencia.csv';
+   }
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="'+filename+'"','Cache-Control':'no-store'});return res.end(csv);
+  }
   if(method==='GET'&&route==='/api/queries'){
    const [q,fs]=await Promise.all([pool.query('SELECT '+queryCols+' FROM ya_saved_queries WHERE org_id=$1 ORDER BY lower(name),id',[org]),fields(pool,org)]);
    return json(res,200,{items:q.rows,fields:fieldCatalog(fs).map(f=>({...f,operators:operators(f)}))});
