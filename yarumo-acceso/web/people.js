@@ -213,7 +213,7 @@ async function openRemoteEnrollment(person){
  const cancel=document.createElement('button');cancel.type='button';cancel.className='outline';cancel.textContent='Cerrar';
  const actions=document.createElement('div');actions.className='people-actions';actions.append(start,confirmBtn,cancel);
  dialog.append(heading,instructions,label,ml,statusText,vl,actions);document.body.append(dialog);
- let job=null,timer=null,busy=false,closed=false;
+ let job=null,timer=null,busy=false,closed=false,revision=0;
  const terminal=()=>job&&['confirmed','cancelled','failed','expired'].includes(job.state);
  const labels={queued:'Esperando que ONE reciba la orden…',capturing:'Captura en ONE: sigue las instrucciones de la pantalla.',captured:'Huella almacenada. Verifica la identidad y confirma.',confirmed:'Huella asociada correctamente.',cancelled:'Registro cancelado. Si ya se guardó una plantilla, permanece en el lector sin nueva asociación.',failed:'No se completó el registro.',expired:'La solicitud expiró.'};
  function draw(){
@@ -229,19 +229,20 @@ async function openRemoteEnrollment(person){
   if(closed)return;
   if(epoch!==universal.epoch||!universalAllowed()){stop();return;}
   if(busy){schedule();return;}
-  try{const r=await api('/api/fingerprints/remote/'+job.id);if(closed||busy)return;job=r;draw();}
+  const seq=revision;
+  try{const r=await api('/api/fingerprints/remote/'+job.id);if(!closed&&!busy&&seq===revision){job=r;draw();}}
   catch(e){if(!closed)statusText.textContent='Sin respuesta de plataforma. Reintentando…';}
   schedule();
  }
  start.onclick=async()=>{
-  if(busy||job)return;busy=true;draw();
+  if(busy||job)return;busy=true;revision++;draw();
   try{job=await api('/api/fingerprints/remote/start',{method:'POST',body:JSON.stringify({personId:person.id,deviceId:select.value,mode:mode.value})});}
   catch(e){statusText.textContent=e.message;}
   finally{busy=false;draw();schedule();}
  };
  verify.onchange=draw;
  confirmBtn.onclick=async()=>{
-  if(busy||job?.state!=='captured'||!verify.checked)return;busy=true;draw();
+  if(busy||job?.state!=='captured'||!verify.checked)return;busy=true;revision++;draw();
   try{job=await api('/api/fingerprints/remote/'+job.id+'/confirm',{method:'POST',body:JSON.stringify({verified:true})});notify('Huella asociada a '+person.name);}
   catch(e){notify(e.message,true);}
   finally{busy=false;draw();schedule();}
@@ -249,7 +250,7 @@ async function openRemoteEnrollment(person){
  cancel.onclick=async()=>{
   if(busy)return;
   if(!job||terminal()){stop();return;}
-  busy=true;draw();
+  busy=true;revision++;draw();
   try{job=await api('/api/fingerprints/remote/'+job.id+'/cancel',{method:'POST',body:'{}'});draw();if(terminal())stop();}
   catch(e){notify(e.message,true);}
   finally{busy=false;draw();schedule();}
