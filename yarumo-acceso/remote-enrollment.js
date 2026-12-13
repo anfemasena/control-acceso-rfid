@@ -20,7 +20,8 @@ function makeRemoteEnrollApi({pool,tx,body,json,uuidValue,rate}){
     const p=(await c.query('SELECT id FROM ya_people WHERE id=$1 AND org_id=$2 AND active FOR SHARE',[pid,org])).rows[0];
     const d=(await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active AND hardware_code IS NOT NULL FOR SHARE',[did,org])).rows[0];
     if(!p||!d)fail('Persona o lector no disponible',404);
-    if((await c.query("SELECT id FROM ya_remote_enrollments WHERE device_id=$1 AND org_id=$2 AND state IN "+active,[did,org])).rowCount)fail('El lector tiene un registro pendiente',409);
+    const prior=(await c.query("SELECT * FROM ya_remote_enrollments WHERE device_id=$1 AND org_id=$2 AND state IN "+active,[did,org])).rows[0];
+    if(prior){if(prior.person_id===pid&&prior.mode===b.mode)return safeResult(prior);fail('El lector tiene un registro pendiente',409);}
     const j=(await c.query('INSERT INTO ya_remote_enrollments(org_id,device_id,person_id,mode) VALUES($1,$2,$3,$4) RETURNING *',[org,did,pid,b.mode])).rows[0];
     await audit(c,s,'fingerprint.remote.start',j.id);return safeResult(j);
    });return json(res,201,r);
@@ -61,6 +62,7 @@ function makeRemoteEnrollApi({pool,tx,body,json,uuidValue,rate}){
  const device=async(req,res,d,route,method)=>{
   const org=d.org_id;
   if(method==='GET'&&route==='/api/device/fingerprints/remote/poll'){
+   rate('remote-enroll-poll:'+d.id,40);
    // Polls are authenticated, small, and do not expose other organizations.
    const j=await tx(async c=>{
     await lock(c,org);await expire(c,org);
