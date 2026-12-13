@@ -137,7 +137,7 @@ function setupUniversalPeople(){
 const bulkState={csv:null,mode:null,hash:null,epoch:0,busy:false};
 function resetBulkImport(){
  bulkState.epoch++;bulkState.csv=null;bulkState.mode=null;bulkState.hash=null;bulkState.busy=false;
- $('bulk-form').reset();$('bulk-panel').hidden=true;clearBulkPreview();
+ $('bulk-form').reset();$('bulk-file').disabled=false;$('bulk-mode').disabled=false;$('bulk-panel').hidden=true;clearBulkPreview();
 }
 function clearBulkPreview(){
  bulkState.epoch++;bulkState.csv=null;bulkState.mode=null;bulkState.hash=null;
@@ -153,7 +153,7 @@ function setupBulkImport(){
  const run=fn=>Promise.resolve().then(fn).catch(e=>notify(e.message,true));
  $('bulk-template').addEventListener('click',()=>run(()=>downloadPeopleCsv('template')));
  $('bulk-export').addEventListener('click',()=>run(()=>downloadPeopleCsv('export')));
- $('bulk-open').addEventListener('click',()=>{if(!universalAllowed())return;resetBulkImport();$('bulk-panel').hidden=false;$('bulk-panel').scrollIntoView({block:'start',behavior:'smooth'});});
+ $('bulk-open').addEventListener('click',()=>{if(!universalAllowed()||bulkState.busy)return;resetBulkImport();$('bulk-panel').hidden=false;$('bulk-panel').scrollIntoView({block:'start',behavior:'smooth'});});
  $('bulk-close').addEventListener('click',()=>{if(!bulkState.busy)resetBulkImport();});
  for(const id of ['bulk-file','bulk-mode'])$(id).addEventListener('change',clearBulkPreview);
  wireForm('bulk-form',async()=>{
@@ -165,9 +165,9 @@ function setupBulkImport(){
   const d=await api('/api/person-records/preview',{method:'POST',body:JSON.stringify({csv,mode})});
   if(epoch!==bulkState.epoch||sessionEpoch!==universal.epoch||!universalAllowed())return;
   bulkState.csv=csv;bulkState.mode=mode;bulkState.hash=d.hash;
-  $('bulk-summary').textContent=d.total+' filas · '+d.created+' nuevas · '+d.updated+' actualizaciones · '+d.errorCount+' errores detectados';
+  $('bulk-summary').textContent=d.total+' filas · '+d.created+' nuevas propuestas · '+d.updated+' actualizaciones propuestas · '+d.errorCount+' errores detectados';
   if(d.errors.length)table('bulk-errors',['Fila del archivo','Error'],d.errors.map(e=>[e.line,e.message]));
-  table('bulk-preview',['Fila','Código','Nombre','Operación'],d.preview.map(r=>[r.line,r.code,r.name,r.action]));
+  table('bulk-preview',['Fila','Código','Nombre','Estado',...d.previewFields.map(f=>f.label),'Operación'],d.preview.map(r=>[r.line,r.code,r.name,r.active?'Activo':'Inactivo',...r.values,r.action]));
   $('bulk-result').hidden=false;$('bulk-apply').disabled=!d.hash;
  });
  $('bulk-apply').addEventListener('click',()=>run(async()=>{
