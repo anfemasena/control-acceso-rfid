@@ -1,6 +1,7 @@
 'use strict';
 const {valueFor}=require('./people');
 const {csvExport}=require('./people-bulk');
+const {generation}=require('./fingerprints');
 const bad=(message,status=400)=>{throw Object.assign(Error(message),{status});};
 const baseFields=[{id:'name',label:'Nombre',kind:'text'},{id:'code',label:'Código',kind:'text'},{id:'active',label:'Estado activo',kind:'boolean'}];
 const basic={name:'to_jsonb(p.name)',code:'to_jsonb(p.code)',active:'to_jsonb(p.active)'};
@@ -220,16 +221,16 @@ function makeActivityDeviceApi({pool,tx,body,json,uuidValue,rate}){
    return json(res,200,{items:q.rows,serverTime:new Date().toISOString(),mode:'online'});
   }
   if(method==='POST'&&route==='/api/device/activities/scan'){
-   const b=await body(req,2048),eventId=uuidValue(b.eventId),slot=b.slot;
+   const b=await body(req,2048),eventId=uuidValue(b.eventId),slot=b.slot,binding=generation(b.generation);
    if(!Number.isInteger(slot)||slot<1||slot>100000)bad('Posición de credencial inválida');
    const result=await tx(async c=>{
     await c.query("SELECT pg_advisory_xact_lock(hashtext('yarumo-people:'||$1::text))",[org]);
     const enabled=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active FOR SHARE',[id,org]);
     if(!enabled.rowCount)bad('Dispositivo deshabilitado',403);
-    const old=(await c.query('SELECT slot,result FROM ya_activity_scans WHERE device_id=$1 AND org_id=$2 AND event_id=$3',[id,org,eventId])).rows[0];
-    if(old){if(old.slot!==slot)bad('Identificador de evento reutilizado con otra credencial',409);return {...old.result,replayed:true};}
+    const old=(await c.query('SELECT slot,result,binding_hash FROM ya_activity_scans WHERE device_id=$1 AND org_id=$2 AND event_id=$3',[id,org,eventId])).rows[0];
+    if(old){if(old.slot!==slot||old.binding_hash!==binding)bad('Identificador de evento reutilizado con otra credencial',409);return {...old.result,replayed:true};}
     const when=new Date();
-    const map=await c.query("SELECT p.id,p.name FROM ya_device_credentials dc JOIN ya_credentials k ON (k.id,k.person_id,k.org_id)=(dc.credential_id,dc.person_id,dc.org_id) JOIN ya_device_assignments a ON (a.device_id,a.person_id,a.org_id)=(dc.device_id,dc.person_id,dc.org_id) JOIN ya_people p ON (p.id,p.org_id)=(dc.person_id,dc.org_id) WHERE dc.org_id=$1 AND dc.device_id=$2 AND dc.local_slot=$3 AND dc.sync_status='synced' AND k.status='active' AND k.kind='fingerprint' AND k.revoked_at IS NULL AND a.active AND p.active",[org,id,slot]);
+    const map=await c.query("SELECT p.id,p.name FROM ya_device_credentials dc JOIN ya_credentials k ON (k.id,k.person_id,k.org_id)=(dc.credential_id,dc.person_id,dc.org_id) JOIN ya_device_assignments a ON (a.device_id,a.person_id,a.org_id)=(dc.device_id,dc.person_id,dc.org_id) JOIN ya_people p ON (p.id,p.org_id)=(dc.person_id,dc.org_id) WHERE dc.org_id=$1 AND dc.device_id=$2 AND dc.local_slot=$3 AND dc.binding_hash=$4 AND dc.sync_status='synced' AND k.status='active' AND k.kind='fingerprint' AND k.revoked_at IS NULL AND a.active AND p.active",[org,id,slot,binding]);
     let result={eventId,accepted:false,reason:'credential_not_mapped',activities:[]};
     if(map.rowCount===1){
      const person=map.rows[0];
@@ -243,7 +244,7 @@ function makeActivityDeviceApi({pool,tx,body,json,uuidValue,rate}){
      }
      result={eventId,accepted:results.length>0,reason:results.length?'matched':'no_matching_session',person:{id:person.id,name:person.name},activities:results};
     }
-    await c.query('INSERT INTO ya_activity_scans(org_id,device_id,event_id,slot,result,occurred_at) VALUES($1,$2,$3,$4,$5::jsonb,$6)',[org,id,eventId,slot,JSON.stringify(result),when]);
+    await c.query('INSERT INTO ya_activity_scans(org_id,device_id,event_id,slot,result,occurred_at,binding_hash) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7)',[org,id,eventId,slot,JSON.stringify(result),when,binding]);
     await c.query('UPDATE ya_devices SET last_seen_at=now() WHERE id=$1 AND org_id=$2',[id,org]);
     return result;
    });

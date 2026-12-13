@@ -67,7 +67,7 @@ async function initialize(){
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
   if(MODULAR){
     if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
-    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AND to_regclass('ya_activity_scans') IS NOT NULL AND to_regclass('ya_attendance_alerts') IS NOT NULL AS ready");
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AND to_regclass('ya_activity_scans') IS NOT NULL AND to_regclass('ya_attendance_alerts') IS NOT NULL AND to_regclass('ya_fingerprint_claims') IS NOT NULL AS ready");
     if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
     return;
   }
@@ -237,7 +237,7 @@ function dateBound(v,end=false){
 }
 function csvCell(v){let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return `"${s.replace(/"/g,'""')}"`;}
 async function serveStatic(req,res,pathname){
-  const files={'/':'index.html','/app.js':'app.js','/people.js':'people.js','/workflows.js':'workflows.js','/styles.css':'styles.css'};
+  const files={'/':'index.html','/app.js':'app.js','/people.js':'people.js','/workflows.js':'workflows.js','/fingerprints.js':'fingerprints.js','/styles.css':'styles.css'};
   const file=files[pathname];if(!file)return json(res,404,{error:'No encontrado'});
   const b=fs.readFileSync(path.join(WEB_DIR,file));
   const mime=file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8';
@@ -246,12 +246,13 @@ async function serveStatic(req,res,pathname){
 const peopleApi=require('./people').makePeopleApi({pool,tx,body,json,uuid,uuidValue,personCode,requireLength});
 const workflowApi=require('./workflows').makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength});
 const activityDeviceApi=require('./workflows').makeActivityDeviceApi({pool,tx,body,json,uuidValue,rate:pairRate});
+const fingerprintsApi=require('./fingerprints').makeFingerprintApi({pool,tx,body,json,uuidValue,rate:pairRate});
 async function handle(req,res){
   const u=new URL(req.url,'http://localhost'); const method=req.method,route=u.pathname;
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
   if(method==='GET'&&route==='/api/health'){
     try{if(!pool)throw Error('db');await pool.query('SELECT 1');
-      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.5.5':'0.1.0',database:'ready'});
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.6.0':'0.1.0',database:'ready'});
     }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
   }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.
@@ -326,6 +327,7 @@ async function handle(req,res){
   if(route.startsWith('/api/device/')){
     const dev=await deviceAuth(req);
     if(MODULAR&&route.startsWith('/api/device/ota/'))return otaDevice(req,res,dev,route,method);
+    if(MODULAR&&route.startsWith('/api/device/fingerprints/'))return fingerprintsApi.device(req,res,dev,route,method);
     if(MODULAR&&(route==='/api/device/activities'||route.startsWith('/api/device/activities/')))return activityDeviceApi(req,res,dev,route,method);
     if(MODULAR && method==='GET'&&route==='/api/device/config'){
       const config=await tx(async c=>{
@@ -417,6 +419,7 @@ async function handle(req,res){
     return json(res,200,{ok:true},{'Set-Cookie':[sessionCookie(req,'',0),csrfCookie(req,'',0)]});
   }
   const s=await auth(req); const org=s.org_id;
+  if(MODULAR&&(route==='/api/fingerprints'||route.startsWith('/api/fingerprints/')))return fingerprintsApi.admin(req,res,s,route,method);
   if(MODULAR&&['/api/queries','/api/activities','/api/activity-sessions','/api/attendance-alerts'].some(p=>route===p||route.startsWith(p+'/')))return workflowApi(req,res,s,route,method);
   if(MODULAR&&(route==='/api/person-fields'||route.startsWith('/api/person-fields/')||route==='/api/person-records'||route.startsWith('/api/person-records/')||(method==='POST'&&route==='/api/people')||(method==='PATCH'&&/^\/api\/people\/[0-9a-f-]+$/i.test(route))))return peopleApi(req,res,s,route,method,u);
   if(MODULAR&&(route==='/api/ota'||route.startsWith('/api/ota/')))return otaAdmin(req,res,s,route,method);
