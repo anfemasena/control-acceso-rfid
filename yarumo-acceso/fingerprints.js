@@ -11,13 +11,13 @@ function makeFingerprintApi({pool,tx,body,json,uuidValue,rate}){
  const device=async(req,res,d,route,method)=>{
   if(method!=='POST'||route!=='/api/device/fingerprints/claim')fail('Ruta no encontrada',404);
   rate('fingerprint-claim:'+d.id,6);
-  const b=await body(req,2048),slot=localSlot(b.slot),binding=generation(b.generation);
+  const b=await body(req,2048),slot=localSlot(b.slot),current=generation(b.generation),binding=generation(b.proposedGeneration);
   const result=await tx(async c=>{
    await lock(c,d.org_id);
    const enabled=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active AND hardware_code IS NOT NULL FOR SHARE',[d.id,d.org_id]);if(!enabled.rowCount)fail('Lector deshabilitado',403);
    const old=await c.query("SELECT dc.binding_hash,dc.sync_status,k.status FROM ya_device_credentials dc JOIN ya_credentials k ON (k.id,k.person_id,k.org_id)=(dc.credential_id,dc.person_id,dc.org_id) WHERE dc.device_id=$1 AND dc.org_id=$2 AND dc.local_slot=$3",[d.id,d.org_id,slot]);
    if(old.rows[0]&&old.rows[0].sync_status!=='revoked'&&old.rows[0].status!=='revoked'){
-    if(old.rows[0].binding_hash===binding&&old.rows[0].sync_status==='synced'&&old.rows[0].status==='active')return {state:'linked'};
+    if(old.rows[0].binding_hash===current&&old.rows[0].sync_status==='synced'&&old.rows[0].status==='active')return {state:'linked'};
     fail('Revoca la asociación anterior de esta casilla desde la web',409);
    }
    await c.query('DELETE FROM ya_fingerprint_claims WHERE org_id=$1 AND device_id=$2 AND (expires_at<=now() OR slot=$3)',[d.org_id,d.id,slot]);
