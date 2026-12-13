@@ -87,7 +87,7 @@ function buildPlan({fields,existing,csv,mode,normalizedData,personCode,requireLe
   for(const r of rows)if(own(r.custom_data,f.id)){const k=JSON.stringify(r.custom_data[f.id]);if(values.has(k))errors.push({line:r.line,message:'Valor duplicado en '+f.label+(values.get(k)?' (fila '+values.get(k)+')':' (base existente)')});else values.set(k,r.line);}
  }
  const hash=crypto.createHash('sha256').update(JSON.stringify({mode,csv,fields:fields.map(f=>[f.id,f.revision]),existing:existing.map(r=>[r.id,r.data_revision])})).digest('hex');
- return {rows,errors,hash,total:parsed.length-1,created:rows.filter(r=>!r.id).length,updated:rows.filter(r=>r.id).length};
+ return {rows,errors,hash,previewFields:mapping.filter(x=>x.field).map(x=>({id:x.field.id,label:x.field.label})),total:parsed.length-1,created:rows.filter(r=>!r.id).length,updated:rows.filter(r=>r.id).length};
 }
 function bulkApi({pool,tx,body,json,uuid,personCode,requireLength,normalizedData,fields,lock,personColumns,audit}){
  async function boundedRecords(c,org,order){
@@ -124,7 +124,7 @@ function bulkApi({pool,tx,body,json,uuid,personCode,requireLength,normalizedData
      await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) SELECT $1,$2,CASE WHEN x.is_new THEN 'person.import.create' ELSE 'person.import.edit' END,x.id FROM jsonb_to_recordset($3::jsonb) AS x(id uuid,is_new boolean)",[org,s.admin_id,payload]);
      return {created:plan.created,updated:plan.updated,total:plan.total};
     }
-    return {total:plan.total,created:plan.created,updated:plan.updated,hash:plan.errors.length?null:plan.hash,errors:plan.errors.slice(0,1000),errorCount:plan.errors.length,preview:plan.rows.slice(0,100).map(r=>({line:r.line,name:r.name,code:r.code,action:r.id?'Actualizar':'Crear'}))};
+    return {total:plan.total,created:plan.created,updated:plan.updated,hash:plan.errors.length?null:plan.hash,errors:plan.errors.slice(0,1000),errorCount:plan.errors.length,previewFields:plan.previewFields,preview:plan.rows.slice(0,100).map(r=>({line:r.line,name:r.name,code:r.code,active:r.active,action:r.id?'Actualizar':'Crear',values:plan.previewFields.map(f=>{const v=r.custom_data[f.id];const t=v==null?'—':typeof v==='boolean'?(v?'Sí':'No'):Array.isArray(v)?v.join(', '):String(v);return t.length>200?t.slice(0,200)+'…':t;})}))};
    });
    return json(res,commit?201:200,result);
   }
