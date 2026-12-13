@@ -42,6 +42,7 @@ function valueControl(f,value,labelText=f.label,mandatory=f.required){
 function personActions(row){
  const cell=document.createElement('div');cell.className='people-actions';
  cell.append(action('Editar',()=>openPersonEditor(row)));
+ if(row.active)cell.append(action('Registrar huella',()=>openRemoteEnrollment(row)));
  return cell;
 }
 async function loadUniversalPeople(){
@@ -186,4 +187,74 @@ function setupBulkImport(){
    if(sessionEpoch===universal.epoch){bulkState.busy=false;$('bulk-file').disabled=false;$('bulk-mode').disabled=false;clearBulkPreview();}
   }
  }));
+}
+
+let remoteDialog=null;
+async function openRemoteEnrollment(person){
+ if(!universalAllowed()||remoteDialog)return;
+ const epoch=universal.epoch;
+ const d=await api('/api/devices');
+ if(epoch!==universal.epoch||!universalAllowed()||remoteDialog)return;
+ const readers=d.items.filter(v=>v.active&&v.hardware_code);
+ if(!readers.length){notify('No hay lectores vinculados activos',true);return;}
+ const dialog=document.createElement('dialog');remoteDialog=dialog;dialog.className='panel';
+ dialog.style.width='min(520px, 94vw)';dialog.style.maxHeight='90vh';dialog.style.overflow='auto';
+ const heading=document.createElement('h3');heading.textContent='Registrar huella: '+person.name+' — '+person.code;
+ const instructions=document.createElement('p');instructions.textContent='Selecciona el lector. La persona debe estar presente y retirar el dedo hasta que ONE solicite la captura.';
+ const select=document.createElement('select');select.append(...readers.map(v=>optionNode(v.id,v.name+' — '+v.hardware_code)));
+ const mode=document.createElement('select');mode.append(optionNode('new','Nueva huella (dos capturas)'),optionNode('existing','Huella existente (una lectura)'));
+ const label=document.createElement('label');label.textContent='Lector';label.append(select);
+ const ml=document.createElement('label');ml.textContent='Tipo de registro';ml.append(mode);
+ const statusText=document.createElement('p');statusText.setAttribute('aria-live','polite');
+ const start=document.createElement('button');start.type='button';start.className='primary';start.textContent='Iniciar registro';
+ const verify=document.createElement('input');verify.type='checkbox';verify.disabled=true;
+ const vl=document.createElement('label');vl.append(verify,document.createTextNode(' Verifiqué presencialmente que el dedo pertenece a esta persona.'));
+ const confirmBtn=document.createElement('button');confirmBtn.type='button';confirmBtn.className='primary';confirmBtn.textContent='Confirmar asociación';confirmBtn.disabled=true;
+ const cancel=document.createElement('button');cancel.type='button';cancel.className='outline';cancel.textContent='Cerrar';
+ const actions=document.createElement('div');actions.className='people-actions';actions.append(start,confirmBtn,cancel);
+ dialog.append(heading,instructions,label,ml,statusText,vl,actions);document.body.append(dialog);
+ let job=null,timer=null,busy=false,closed=false,revision=0;
+ const terminal=()=>job&&['confirmed','cancelled','failed','expired'].includes(job.state);
+ const labels={queued:'Esperando que ONE reciba la orden…',capturing:'Captura en ONE: sigue las instrucciones de la pantalla.',captured:'Huella almacenada. Verifica la identidad y confirma.',confirmed:'Huella asociada correctamente.',cancelled:'Registro cancelado. Si ya se guardó una plantilla, permanece en el lector sin nueva asociación.',failed:'No se completó el registro.',expired:'La solicitud expiró.'};
+ function draw(){
+  if(closed)return;
+  if(job)statusText.textContent=(labels[job.state]||job.state)+(job.slot?' Casilla '+job.slot+'.':'')+(job.detail?' '+job.detail:'');
+  select.disabled=mode.disabled=!!job||busy;start.disabled=!!job||busy;
+  verify.disabled=busy||job?.state!=='captured';confirmBtn.disabled=busy||job?.state!=='captured'||!verify.checked;
+  cancel.textContent=job&&!terminal()?'Cancelar registro':'Cerrar';cancel.disabled=busy;
+ }
+ function stop(){closed=true;clearTimeout(timer);dialog.close();dialog.remove();if(remoteDialog===dialog)remoteDialog=null;}
+ function schedule(){clearTimeout(timer);if(!closed&&job&&!terminal())timer=setTimeout(poll,1800);}
+ async function poll(){
+  if(closed)return;
+  if(epoch!==universal.epoch||!universalAllowed()){stop();return;}
+  if(busy){schedule();return;}
+  const seq=revision;
+  try{const r=await api('/api/fingerprints/remote/'+job.id);if(!closed&&!busy&&seq===revision){job=r;draw();}}
+  catch(e){if(!closed)statusText.textContent='Sin respuesta de plataforma. Reintentando…';}
+  schedule();
+ }
+ start.onclick=async()=>{
+  if(busy||job)return;busy=true;revision++;draw();
+  try{job=await api('/api/fingerprints/remote/start',{method:'POST',body:JSON.stringify({personId:person.id,deviceId:select.value,mode:mode.value})});}
+  catch(e){statusText.textContent=e.message;}
+  finally{busy=false;draw();schedule();}
+ };
+ verify.onchange=draw;
+ confirmBtn.onclick=async()=>{
+  if(busy||job?.state!=='captured'||!verify.checked)return;busy=true;revision++;draw();
+  try{job=await api('/api/fingerprints/remote/'+job.id+'/confirm',{method:'POST',body:JSON.stringify({verified:true})});notify('Huella asociada a '+person.name);}
+  catch(e){notify(e.message,true);}
+  finally{busy=false;draw();schedule();}
+ };
+ cancel.onclick=async()=>{
+  if(busy)return;
+  if(!job||terminal()){stop();return;}
+  busy=true;revision++;draw();
+  try{job=await api('/api/fingerprints/remote/'+job.id+'/cancel',{method:'POST',body:'{}'});draw();if(terminal())stop();}
+  catch(e){notify(e.message,true);}
+  finally{busy=false;draw();schedule();}
+ };
+ dialog.addEventListener('cancel',e=>{e.preventDefault();if(!busy)cancel.click();});
+ dialog.showModal();draw();
 }
