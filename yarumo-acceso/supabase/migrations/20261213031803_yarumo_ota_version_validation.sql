@@ -1,0 +1,2 @@
+ALTER TABLE yarumo.ya_devices DROP CONSTRAINT ya_devices_ota_version_check, ADD CONSTRAINT ya_devices_ota_version_check CHECK(ota_version IS NULL OR ota_version ~ '^(0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})$');
+ALTER TABLE yarumo.ya_ota_releases DROP CONSTRAINT ya_ota_releases_version_check, ADD CONSTRAINT ya_ota_releases_version_check CHECK(version ~ '^(0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})$');

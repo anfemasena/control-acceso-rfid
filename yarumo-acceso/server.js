@@ -66,7 +66,7 @@ async function initialize(){
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
   if(MODULAR){
     if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
-    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AS ready");
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AS ready");
     if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
     return;
   }
@@ -102,6 +102,105 @@ async function deviceAuth(req){
   return q.rows[0];
 }
 function key(){return crypto.randomBytes(32).toString('base64url');}
+const OTA_TARGET='yarumo-s3-lcd147',OTA_MAX=3145728;
+function otaVersion(v){if(typeof v!=='string'||!/^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/.test(v))fail(400,'Versión inválida (X.Y.Z)');return v;}
+function otaCompare(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]-y[i];}return 0;}
+function otaImage(s){
+ if(typeof s!=='string'||s.length>4*Math.ceil(OTA_MAX/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(s))fail(400,'Archivo binario inválido o demasiado grande');
+ const data=Buffer.from(s,'base64');
+ if(data.length<1024||data.length>OTA_MAX||data.toString('base64')!==s)fail(400,'Archivo binario inválido');
+ // ESP image header, ESP32-S3 chip ID 9, first segment application descriptor.
+ if(data[0]!==0xe9||data.readUInt16LE(12)!==9||data.readUInt32LE(32)!==0xabcd5432)fail(400,'Solo binario de aplicación ESP32-S3 (no merged, bootloader ni partitions)');
+ return data;
+}
+async function otaDevice(req,res,dev,route,method){
+ if(method==='POST'&&route==='/api/device/ota/check'){
+  pairRate('ota-check:'+dev.id,12);
+  const b=await body(req,2048),version=otaVersion(b.version);
+  if(b.target!==OTA_TARGET)fail(400,'Hardware no compatible');
+  const lastJob=b.lastJob?uuidValue(b.lastJob):null;
+  const result=await tx(async c=>{
+   const d=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR UPDATE',[dev.id,dev.org_id]);
+   if(!d.rowCount)fail(403,'Dispositivo deshabilitado');
+   await c.query('UPDATE ya_devices SET ota_version=$1,ota_seen_at=now(),last_seen_at=now() WHERE id=$2',[version,dev.id]);
+   const q=await c.query("SELECT j.id,j.state,r.version,r.sha256,octet_length(r.firmware)::int AS size,r.target FROM ya_ota_jobs j JOIN ya_ota_releases r ON (r.id,r.org_id)=(j.release_id,j.org_id) WHERE j.device_id=$1 AND j.org_id=$2 AND j.state IN ('queued','downloading') FOR UPDATE OF j",[dev.id,dev.org_id]);
+   if(!q.rowCount)return {available:false};
+   const job=q.rows[0];
+   if(version===job.version){await c.query("UPDATE ya_ota_jobs SET state='installed',detail='Versión confirmada por terminal',updated_at=now() WHERE id=$1",[job.id]);return {available:false};}
+   if(lastJob===job.id||otaCompare(job.version,version)<=0){await c.query("UPDATE ya_ota_jobs SET state='failed',detail='Versión no confirmada o no es superior',updated_at=now() WHERE id=$1",[job.id]);return {available:false};}
+   return {available:true,jobId:job.id,version:job.version,sha256:job.sha256,size:job.size,target:job.target};
+  });
+  return json(res,200,result);
+ }
+ const download=route.match(/^\/api\/device\/ota\/firmware\/([0-9a-f-]+)$/i);
+ if(method==='GET'&&download){
+  pairRate('ota-download:'+dev.id,4);
+  const id=uuidValue(download[1]);
+  const data=await tx(async c=>{
+   const d=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR UPDATE',[dev.id,dev.org_id]);
+   if(!d.rowCount)fail(403,'Dispositivo deshabilitado');
+   const q=await c.query("SELECT r.firmware,r.sha256 FROM ya_ota_jobs j JOIN ya_ota_releases r ON (r.id,r.org_id)=(j.release_id,j.org_id) WHERE j.id=$1 AND j.device_id=$2 AND j.org_id=$3 AND j.state IN ('queued','downloading') FOR UPDATE OF j",[id,dev.id,dev.org_id]);
+   if(!q.rowCount)fail(404,'Actualización no disponible');
+   await c.query("UPDATE ya_ota_jobs SET state='downloading',updated_at=now() WHERE id=$1",[id]);return q.rows[0];
+  });
+  res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':data.firmware.length,'Cache-Control':'no-store','X-Firmware-SHA256':data.sha256});return res.end(data.firmware);
+ }
+ const report=route.match(/^\/api\/device\/ota\/result\/([0-9a-f-]+)$/i);
+ if(method==='POST'&&report){
+  pairRate('ota-result:'+dev.id,12);const id=uuidValue(report[1]),b=await body(req,1024);
+  if(b.state!=='failed')fail(400,'Resultado inválido');
+  const reason=take(b.detail,120)||'Fallo de instalación';
+  await pool.query("UPDATE ya_ota_jobs SET state='failed',detail=$1,updated_at=now() WHERE id=$2 AND device_id=$3 AND org_id=$4 AND state IN ('queued','downloading')",[reason,id,dev.id,dev.org_id]);
+  return json(res,200,{ok:true});
+ }
+ fail(404,'Ruta OTA no encontrada');
+}
+async function otaAdmin(req,res,s,route,method){
+ if(s.role!=='owner')fail(403,'Solo el titular puede gestionar firmware');
+ const org=s.org_id;
+ if(method==='GET'&&route==='/api/ota'){
+  const [releases,devices,jobs]=await Promise.all([
+   pool.query("SELECT id,version,target,sha256,octet_length(firmware)::int AS size,created_at FROM ya_ota_releases WHERE org_id=$1 ORDER BY created_at DESC",[org]),
+   pool.query("SELECT id,name,hardware_code,ota_version,ota_seen_at FROM ya_devices WHERE org_id=$1 AND active=true AND hardware_code IS NOT NULL ORDER BY name",[org]),
+   pool.query("SELECT j.id,j.state,j.detail,j.created_at,j.updated_at,d.name AS device,r.version FROM ya_ota_jobs j JOIN ya_devices d ON (d.id,d.org_id)=(j.device_id,j.org_id) JOIN ya_ota_releases r ON (r.id,r.org_id)=(j.release_id,j.org_id) WHERE j.org_id=$1 ORDER BY j.created_at DESC LIMIT 100",[org])
+  ]);
+  return json(res,200,{releases:releases.rows,devices:devices.rows,jobs:jobs.rows,maxSize:OTA_MAX});
+ }
+ if(method==='POST'&&route==='/api/ota/releases'){
+  pairRate('ota-upload:'+s.admin_id,4);
+  const b=await body(req,4*Math.ceil(OTA_MAX/3)+2048),version=otaVersion(b.version),firmware=otaImage(b.firmware);
+  if(b.target!==OTA_TARGET)fail(400,'Hardware inválido');
+  const hash=crypto.createHash('sha256').update(firmware).digest('hex');
+  const release=await tx(async c=>{
+   await c.query("SELECT pg_advisory_xact_lock(hashtext('yarumo-ota-storage'))");
+   const q=await c.query('SELECT coalesce(sum(octet_length(firmware)),0)::bigint AS total,coalesce(sum(octet_length(firmware)) FILTER(WHERE org_id=$1),0)::bigint AS own FROM ya_ota_releases',[org]);
+   if(Number(q.rows[0].total)+firmware.length>100*1024*1024||Number(q.rows[0].own)+firmware.length>30*1024*1024)fail(409,'Cuota de firmware alcanzada');
+   const x=await c.query('INSERT INTO ya_ota_releases(org_id,created_by,version,target,sha256,firmware) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,version,sha256',[org,s.admin_id,version,OTA_TARGET,hash,firmware]);
+   await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,'ota.release',$3)",[org,s.admin_id,x.rows[0].id]);return x.rows[0];
+  });
+  return json(res,201,release);
+ }
+ if(method==='POST'&&route==='/api/ota/jobs'){
+  const b=await body(req,2048),deviceId=uuidValue(b.deviceId),releaseId=uuidValue(b.releaseId);
+  const result=await tx(async c=>{
+   const d=await c.query('SELECT id,hardware_code,ota_version FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR UPDATE',[deviceId,org]);
+   const r=await c.query('SELECT id,version FROM ya_ota_releases WHERE id=$1 AND org_id=$2',[releaseId,org]);
+   if(!d.rowCount||!r.rowCount)fail(404,'Dispositivo o versión no disponible');
+   if(!d.rows[0].hardware_code||!d.rows[0].ota_version)fail(409,'Primero el lector debe reportar soporte OTA remota');
+   if(otaCompare(r.rows[0].version,d.rows[0].ota_version)<=0)fail(409,'La versión debe ser superior a la instalada');
+   const q=await c.query('INSERT INTO ya_ota_jobs(org_id,device_id,release_id,requested_by) VALUES($1,$2,$3,$4) RETURNING id,state',[org,deviceId,releaseId,s.admin_id]);
+   await c.query("INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,'ota.queue',$3)",[org,s.admin_id,q.rows[0].id]);return q.rows[0];
+  });
+  return json(res,201,result);
+ }
+ const cancel=route.match(/^\/api\/ota\/jobs\/([0-9a-f-]+)\/cancel$/i);
+ if(method==='POST'&&cancel){
+  const id=uuidValue(cancel[1]);const q=await pool.query("UPDATE ya_ota_jobs SET state='cancelled',updated_at=now() WHERE id=$1 AND org_id=$2 AND state='queued' RETURNING id",[id,org]);
+  if(!q.rowCount)fail(409,'Solo se puede cancelar una actualización que no haya iniciado');
+  return json(res,200,{ok:true});
+ }
+ fail(404,'Ruta OTA no encontrada');
+}
 // A device generates and persists its own 256-bit bearer credential before pairing.
 // The visible hardware code is public identity, never an authentication secret.
 const PAIR_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -148,7 +247,7 @@ async function handle(req,res){
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
   if(method==='GET'&&route==='/api/health'){
     try{if(!pool)throw Error('db');await pool.query('SELECT 1');
-      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.3.0':'0.1.0',database:'ready'});
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.4.0':'0.1.0',database:'ready'});
     }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
   }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.
@@ -222,6 +321,7 @@ async function handle(req,res){
   }
   if(route.startsWith('/api/device/')){
     const dev=await deviceAuth(req);
+    if(MODULAR&&route.startsWith('/api/device/ota/'))return otaDevice(req,res,dev,route,method);
     if(MODULAR && method==='GET'&&route==='/api/device/config'){
       const config=await tx(async c=>{
         const d=await c.query('SELECT id,name,reader_kind,reader_capacity,config_revision FROM ya_devices WHERE id=$1 AND org_id=$2 AND active=true FOR SHARE',[dev.id,dev.org_id]);
@@ -312,6 +412,7 @@ async function handle(req,res){
     return json(res,200,{ok:true},{'Set-Cookie':[sessionCookie(req,'',0),csrfCookie(req,'',0)]});
   }
   const s=await auth(req); const org=s.org_id;
+  if(MODULAR&&(route==='/api/ota'||route.startsWith('/api/ota/')))return otaAdmin(req,res,s,route,method);
   if(MODULAR && method==='POST'&&route==='/api/devices/pair'){
     if(s.role!=='owner')fail(403,'Solo el titular puede vincular terminales');
     pairRate('claim:'+s.admin_id,12);

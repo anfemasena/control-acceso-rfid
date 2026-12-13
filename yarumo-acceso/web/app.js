@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const state={me:null,people:[],devices:[],enrollments:[],admins:[],report:[],services:[],config:null,selectedPeople:new Set(),selectedServices:new Set(),configLoad:0};
-const pages={dashboard:'Resumen general',people:'Personas',devices:'Dispositivos',enrollments:'Gestión de huellas',services:'Servicios y asignaciones',reports:'Reportes y registros',admins:'Administradores'};
+const pages={dashboard:'Resumen general',people:'Personas',devices:'Dispositivos',enrollments:'Gestión de huellas',services:'Servicios y asignaciones',ota:'Firmware OTA remota',reports:'Reportes y registros',admins:'Administradores'};
 function cookie(n){return document.cookie.split('; ').find(x=>x.startsWith(n+'='))?.slice(n.length+1)||'';}
 async function api(url,opts={}){
  const headers={'Accept':'application/json',...(opts.body?{'Content-Type':'application/json'}:{}),...(!['GET','HEAD'].includes(opts.method||'GET')?{'X-CSRF-Token':cookie('ya_csrf')}:{}),...opts.headers};
@@ -30,10 +30,10 @@ function fillOptions(id,values,first){const select=$(id);select.replaceChildren(
 function showAuth(){state.me=null;$('application').hidden=true;$('auth').hidden=false;}
 async function openApp(){state.me=await api('/api/me');$('auth').hidden=true;$('application').hidden=false;
  $('organization-label').textContent=state.me.organization.toUpperCase()+' / ESPACIO PRIVADO';$('account-name').textContent=state.me.name;$('account-email').textContent=state.me.email;$('avatar').textContent=state.me.name[0]?.toUpperCase()||'A';
- $('create-admin').hidden=state.me.role!=='owner';$('services-nav').hidden=!state.me.modular;$('pair-device-panel').hidden=!state.me.modular||state.me.role!=='owner';$('legacy-device').open=!state.me.modular;await navigate('dashboard');}
+ $('create-admin').hidden=state.me.role!=='owner';$('services-nav').hidden=!state.me.modular;$('ota-nav').hidden=!state.me.modular||state.me.role!=='owner';$('pair-device-panel').hidden=!state.me.modular||state.me.role!=='owner';$('legacy-device').open=!state.me.modular;await navigate('dashboard');}
 async function navigate(id){$('page-title').textContent=pages[id];document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==`page-${id}`);
  document.querySelectorAll('[data-page]').forEach(p=>p.classList.toggle('current',p.dataset.page===id));
- const loaders={dashboard:loadDashboard,people:loadPeople,devices:loadDevices,enrollments:loadEnrollments,services:loadServices,reports:loadReports,admins:loadAdmins};
+ const loaders={dashboard:loadDashboard,people:loadPeople,devices:loadDevices,enrollments:loadEnrollments,services:loadServices,ota:loadOta,reports:loadReports,admins:loadAdmins};
  try{await loaders[id]();}catch(e){notify(e.message,true)}
 }
 async function loadDashboard(){const d=await api('/api/dashboard');['people','devices','today','denied'].forEach(k=>$(`metric-${k}`).textContent=d[k]);
@@ -109,6 +109,17 @@ async function loadDeviceConfiguration(){
  configPicker('config-services-list',state.services.filter(s=>s.active),state.selectedServices,'service');renderConfigPeople();
  $('config-fields').disabled=state.me.role!=='owner';$('config-save').disabled=state.me.role!=='owner';
 }
+const otaLabels={queued:'Pendiente',downloading:'Descarga iniciada',installed:'Versión confirmada',failed:'Fallida',cancelled:'Cancelada'};
+async function loadOta(){
+ if(!state.me.modular||state.me.role!=='owner')return;
+ const d=await api('/api/ota');state.ota=d;
+ table('ota-releases',['Versión','Tamaño','Fecha','SHA-256 (inicio)'],d.releases.map(x=>[x.version,Math.round(x.size/1024)+' KB',datetime(x.created_at),x.sha256.slice(0,16)+'…']));
+ table('ota-devices',['Terminal','Identificador','Versión OTA','Última consulta'],d.devices.map(x=>[x.name,x.hardware_code,x.ota_version||'Sin soporte remoto confirmado',datetime(x.ota_seen_at)]));
+ fillOptions('ota-device',d.devices.filter(x=>x.ota_version).map(x=>({...x,name:x.name+' · '+x.ota_version})),'Selecciona un lector');
+ fillOptions('ota-release',d.releases.map(x=>({...x,name:x.version})),'Selecciona una versión');
+ table('ota-jobs',['Lector','Versión','Estado','Detalle','Actualizado','Acción'],d.jobs.map(x=>[x.device,x.version,status(otaLabels[x.state]||x.state,x.state==='failed'?'off':x.state==='queued'?'warn':''),x.detail,datetime(x.updated_at),x.state==='queued'?action('Cancelar',async()=>{if(!confirm('¿Cancelar esta actualización pendiente?'))return;await api('/api/ota/jobs/'+x.id+'/cancel',{method:'POST'});await loadOta();},true):'—']));
+}
+function firmwareBase64(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('No se pudo leer el archivo'));reader.readAsDataURL(file);});}
 function reportsUrl(csv=false){const f=new FormData($('filter-reports'));const params=new URLSearchParams();
  for(const [k,v] of f)if(v)params.set(k,v);if(csv)params.set('format','csv');return '/api/reports?'+params;}
 async function loadReports(){const [d,r]=await Promise.all([api('/api/devices'),api(reportsUrl())]);state.devices=d.items;state.report=r.items;
@@ -145,6 +156,9 @@ function setup(){
   await api('/api/devices/'+state.config.id+'/config',{method:'PATCH',body:JSON.stringify({readerKind:$('config-reader').value,readerCapacity:v===''?null:Number(v),serviceIds:[...state.selectedServices],personIds:[...state.selectedPeople]})});
   await loadDeviceConfiguration();notify('Configuración guardada en el servidor. La sincronización con el firmware todavía está pendiente.');
  });
+ $('ota-refresh').addEventListener('click',()=>loadOta().catch(e=>notify(e.message,true)));
+ wireForm('ota-upload',async form=>{const file=$('ota-file').files[0];if(!file||file.size<1024||file.size>3145728||!file.name.toLowerCase().endsWith('.bin'))throw Error('Selecciona la aplicación .bin de hasta 3 MiB');const version=formBody(form).version;if(!confirm('¿Publicar firmware '+version+'? Confirma que corresponde al hardware y versión indicados.'))return;await api('/api/ota/releases',{method:'POST',body:JSON.stringify({version,target:'yarumo-s3-lcd147',firmware:await firmwareBase64(file)})});form.reset();await loadOta();notify('Versión publicada. Selecciona un lector para instalarla.');});
+ wireForm('ota-queue',async form=>{const b=formBody(form);if(!confirm('¿Programar la actualización para este lector? Se reiniciará después de instalarla.'))return;await api('/api/ota/jobs',{method:'POST',body:JSON.stringify(b)});await loadOta();notify('Actualización programada. Consulta el estado después de que el lector esté en reposo.');});
  wireForm('filter-reports',async()=>{await loadReports()});
  $('export-reports').addEventListener('click',async()=>{try{const b=await api(reportsUrl(true),{binary:true});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download='yarumo-acceso-reporte.csv';a.click();URL.revokeObjectURL(u);}catch(e){notify(e.message,true)}});
  wireForm('create-admin',async form=>{await api('/api/admins',{method:'POST',body:JSON.stringify(formBody(form))});form.reset();await loadAdmins();notify('Administrador añadido a tu organización.');});
