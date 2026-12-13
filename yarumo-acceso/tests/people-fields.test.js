@@ -1,0 +1,11 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {valueFor,fieldFor,normalizedData,publicRecord}=require('../people');
+const base={id:'field-1',label:'Test',kind:'boolean',required:true,active:true,default_value:false,options:[]};
+test('preserve false default and archived data',()=>{assert.deepEqual(normalizedData([base],{}, {},true),{'field-1':false});assert.deepEqual(normalizedData([base],{'field-1':false},{archived:'keep'}),{archived:'keep','field-1':false});});
+test('reject missing required and unknown/archived IDs',()=>{assert.throws(()=>normalizedData([base],{'field-1':null},{}));assert.throws(()=>normalizedData([base],{foreign:'x'},{}));});
+test('validate dates including leap years',()=>{assert.throws(()=>valueFor({...base,kind:'date'},'2026-02-30'));assert.equal(valueFor({...base,kind:'date'},'2024-02-29'),'2024-02-29');});
+test('validate safe numbers',()=>{assert.throws(()=>valueFor({...base,kind:'integer'},1.2));assert.throws(()=>valueFor({...base,kind:'decimal'},Infinity));assert.equal(valueFor({...base,kind:'decimal'},0),0);});
+test('canonicalize multi and email',()=>{assert.deepEqual(valueFor({...base,kind:'multi',options:['a','b']},['b','a','b']),['a','b']);assert.equal(valueFor({...base,kind:'email'},' A@EXAMPLE.COM '),'a@example.com');});
+test('reject invalid option and type change',()=>{assert.throws(()=>valueFor({...base,kind:'select',options:['a']},'b'));assert.throws(()=>fieldFor({label:'Test',kind:'text',active:true,visible:true,required:false,unique_value:false,position:0},base));});
+test('only active values returned',()=>{assert.deepEqual(publicRecord({custom_data:{'field-1':false,archived:2}},[base]).custom_data,{'field-1':false});});
