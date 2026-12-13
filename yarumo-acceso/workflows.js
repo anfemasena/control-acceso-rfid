@@ -3,7 +3,7 @@ const {valueFor}=require('./people');
 const bad=(message,status=400)=>{throw Object.assign(Error(message),{status});};
 const baseFields=[{id:'name',label:'Nombre',kind:'text'},{id:'code',label:'Código',kind:'text'},{id:'active',label:'Estado activo',kind:'boolean'}];
 const basic={name:'to_jsonb(p.name)',code:'to_jsonb(p.code)',active:'to_jsonb(p.active)'};
-const textKinds=['text','long','email','phone','select'];
+const textKinds=['text','long','email','phone'];
 const rangeKinds=['integer','decimal','date'];
 function fieldCatalog(fields){return [...baseFields,...fields.filter(f=>f.active)];}
 function operators(f){
@@ -45,7 +45,8 @@ function compileFilters(tree,fields,args=[]){
    const a=typed(n.value[0]),b=typed(n.value[1]);if(a>b)bad('Intervalo invertido');
    expr=x+' BETWEEN '+j(a)+' AND '+j(b);
   }else if(['contains','not_contains','starts','ends'].includes(n.op)){
-   const v=param(String(typed(n.value)),'text');
+   if(typeof n.value!=='string'||!n.value.trim()||n.value.length>250||n.value.includes('\u0000'))bad('Texto de búsqueda inválido');
+   const v=param(n.value.trim(),'text');
    if(n.op==='contains'||n.op==='not_contains')expr='strpos('+text+',lower('+v+'))'+(n.op==='contains'?'>0':'=0');
    else expr=(n.op==='starts'?'left':'right')+'('+text+',length('+v+'))=lower('+v+')';
   }else{
@@ -66,7 +67,8 @@ function sessionTimes(b){
 function participantStatus(p,s,now){
  if(p.occurred_at)return new Date(p.occurred_at)>new Date(s.late_at)?'late':'present';
  if(p.excuse)return 'excused';
- if(s.closed_at||now>=new Date(s.absence_at))return 'pending_absence';
+ if(s.closed_at)return 'absent';
+ if(now>=new Date(s.absence_at))return 'pending_absence';
  return 'pending';
 }
 function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
@@ -87,9 +89,9 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
   return (await c.query('SELECT a.id,a.name,a.query_id,a.active,a.revision,q.name AS query_name,q.active AS query_active,ARRAY(SELECT d.device_id FROM ya_activity_devices d WHERE d.activity_id=a.id AND d.org_id=a.org_id AND d.active ORDER BY d.device_id) AS devices FROM ya_activities a JOIN ya_saved_queries q ON (q.id,q.org_id)=(a.query_id,a.org_id) WHERE a.org_id=$1 ORDER BY lower(a.name),a.id',[org])).rows;
  }
  async function sessionDetail(c,org,id){
-  const s=await readOne(c,'SELECT s.id,s.name,s.activity_id,a.name AS activity_name,s.starts_at,s.late_at,s.absence_at,s.ends_at,s.closed_at,ARRAY(SELECT d.device_id FROM ya_session_devices d WHERE d.session_id=s.id AND d.org_id=s.org_id ORDER BY d.device_id) AS devices FROM ya_activity_sessions s JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE s.id=$1 AND s.org_id=$2',[id,org]);
+  const s=await readOne(c,'SELECT s.id,s.name,s.activity_id,coalesce(s.query_snapshot->>\'activityName\',a.name) AS activity_name,s.starts_at,s.late_at,s.absence_at,s.ends_at,s.closed_at,ARRAY(SELECT d.device_id FROM ya_session_devices d WHERE d.session_id=s.id AND d.org_id=s.org_id ORDER BY d.device_id) AS devices FROM ya_activity_sessions s JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE s.id=$1 AND s.org_id=$2',[id,org]);
   const r=await c.query('SELECT p.person_id,p.name_snapshot AS name,p.code_snapshot AS code,p.excuse,r.occurred_at,r.source,r.device_id FROM ya_activity_participants p LEFT JOIN ya_activity_records r ON (r.session_id,r.person_id,r.org_id)=(p.session_id,p.person_id,p.org_id) WHERE p.session_id=$1 AND p.org_id=$2 ORDER BY lower(p.name_snapshot),p.person_id',[id,org]);
-  const now=new Date(),counts={present:0,late:0,excused:0,pending:0,pending_absence:0};
+  const now=new Date(),counts={present:0,late:0,excused:0,pending:0,pending_absence:0,absent:0};
   const items=r.rows.map(p=>{const status=participantStatus(p,s,now);counts[status]++;return {...p,status};});
   return {session:s,counts,items,now:now.toISOString()};
  }
@@ -123,7 +125,7 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
   if((method==='POST'&&route==='/api/activities')||(method==='PATCH'&&am)){
    const b=await body(req,24000),id=am?uuidValue(am[1]):uuid(),name=requireLength(b.name,1,100,'Actividad'),qid=uuidValue(b.query_id);
    if(typeof b.active!=='boolean'||!Array.isArray(b.devices)||b.devices.length>100)bad('Configuración inválida');
-   const ids=[...new Set(b.devices.map(uuidValue))];
+   const ids=[...new Set(b.devices.map(x=>uuidValue(x)))];
    const r=await tx(async c=>{await lock(c,org);if(am)revision(b,await readOne(c,'SELECT '+activityCols+' FROM ya_activities WHERE id=$1 AND org_id=$2',[id,org]));else if((await c.query('SELECT count(*)::int AS n FROM ya_activities WHERE org_id=$1',[org])).rows[0].n>=200)bad('Límite de 200 actividades');
     const query=await getQuery(c,org,qid);if(b.active&&!query.active)bad('Consulta archivada');
     const ds=await c.query('SELECT id FROM ya_devices WHERE org_id=$1 AND active AND id=ANY($2::uuid[])',[org,ids]);if(ds.rowCount!==ids.length)bad('Lector desconocido o inactivo');
@@ -135,7 +137,7 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
    return json(res,am?200:201,r);
   }
   if(method==='GET'&&route==='/api/activity-sessions'){
-   const q=await pool.query("SELECT s.id,s.name,a.name AS activity_name,s.starts_at,s.late_at,s.absence_at,s.ends_at,s.closed_at,(SELECT count(*)::int FROM ya_activity_participants p WHERE p.session_id=s.id AND p.org_id=s.org_id) AS total,(SELECT count(*)::int FROM ya_activity_records r WHERE r.session_id=s.id AND r.org_id=s.org_id) AS recorded FROM ya_activity_sessions s JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE s.org_id=$1 ORDER BY s.starts_at DESC,s.id LIMIT 200",[org]);
+   const q=await pool.query("SELECT s.id,s.name,coalesce(s.query_snapshot->>\'activityName\',a.name) AS activity_name,s.starts_at,s.late_at,s.absence_at,s.ends_at,s.closed_at,(SELECT count(*)::int FROM ya_activity_participants p WHERE p.session_id=s.id AND p.org_id=s.org_id) AS total,(SELECT count(*)::int FROM ya_activity_records r WHERE r.session_id=s.id AND r.org_id=s.org_id) AS recorded FROM ya_activity_sessions s JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE s.org_id=$1 ORDER BY s.starts_at DESC,s.id LIMIT 200",[org]);
    return json(res,200,{items:q.rows});
   }
   if(method==='POST'&&route==='/api/activity-sessions'){
@@ -145,7 +147,7 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
     const q=await getQuery(c,org,a.query_id);if(!q.active)bad('Consulta archivada');
     const result=await queryResult(c,org,q.filters,true,2001);if(!result.total)bad('La consulta no tiene personas activas');if(result.total>2000)bad('Máximo 2000 personas por sesión');
     const ds=(await c.query('SELECT d.device_id FROM ya_activity_devices d JOIN ya_devices r ON (r.id,r.org_id)=(d.device_id,d.org_id) WHERE d.activity_id=$1 AND d.org_id=$2 AND d.active AND r.active',[aid,org])).rows.map(x=>x.device_id);
-    await c.query('INSERT INTO ya_activity_sessions(id,org_id,activity_id,name,starts_at,late_at,absence_at,ends_at,query_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)',[id,org,aid,name,...t,JSON.stringify({id:q.id,name:q.name,revision:q.revision,filters:q.filters,fields:result.fields.map(f=>({id:f.id,label:f.label,kind:f.kind}))})]);
+    await c.query('INSERT INTO ya_activity_sessions(id,org_id,activity_id,name,starts_at,late_at,absence_at,ends_at,query_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)',[id,org,aid,name,...t,JSON.stringify({id:q.id,name:q.name,revision:q.revision,activityName:a.name,filters:q.filters,fields:result.fields.map(f=>({id:f.id,label:f.label,kind:f.kind}))})]);
     await c.query('INSERT INTO ya_session_devices(org_id,session_id,device_id) SELECT $1,$2,x FROM unnest($3::uuid[]) x',[org,id,ds]);
     await c.query('INSERT INTO ya_activity_participants(org_id,session_id,person_id,name_snapshot,code_snapshot) SELECT $1,$2,x.id,x.name,x.code FROM jsonb_to_recordset($3::jsonb) AS x(id uuid,name text,code text)',[org,id,JSON.stringify(result.items)]);
     await audit(c,s,'activity.session.create',id);return {id,total:result.total,devices:ds};});
