@@ -10,7 +10,7 @@ function wfButton(text,fn){const b=wfNode('button','outline',text);b.type='butto
 function wfActions(...buttons){const d=wfNode('div','people-actions');d.append(...buttons);return d;}
 function resetWorkflow(){
  wf.epoch++;wf.detailSeq++;wf.queries=[];wf.fields=[];wf.activities=[];wf.devices=[];wf.query=null;wf.activity=null;wf.tree=null;wf.detail=null;
- for(const id of ['wf-query-list','wf-query-tree','wf-query-results','wf-activity-list','wf-activity-devices','wf-session-list','wf-session-counts','wf-session-participants','wf-activity-query','wf-session-activity'])$(id).replaceChildren();
+ for(const id of ['wf-query-list','wf-query-tree','wf-query-results','wf-activity-list','wf-activity-devices','wf-session-list','wf-session-counts','wf-session-participants','wf-alert-list','wf-activity-query','wf-session-activity'])$(id).replaceChildren();
  for(const id of ['wf-query-form','wf-activity-form','wf-session-form'])$(id).reset();
  for(const id of ['wf-query-editor','wf-activity-editor','wf-session-editor','wf-session-detail'])$(id).hidden=true;
  $('wf-query-total').textContent='';$('wf-session-title').textContent='';$('wf-session-info').textContent='';$('wf-session-search').value='';$('wf-session-filter').value='all';
@@ -74,7 +74,7 @@ function wfGroup(data,depth=0,remove=null){
 async function loadWorkflowQueries(){
  if(!universalAllowed())return;const e=wf.epoch;const d=await api('/api/queries');if(e!==wf.epoch)return;
  wf.queries=d.items;wf.fields=d.fields;
- table('wf-query-list',['Nombre','Estado','Acciones'],d.items.map(q=>[q.name,status(q.active?'Activa':'Archivada',q.active?'':'off'),wfActions(action('Editar',()=>openWorkflowQuery(q)),action('Duplicar',()=>openWorkflowQuery({...q,id:null,revision:null,name:q.name+' (copia)'})))]));
+ table('wf-query-list',['Nombre','Estado','Acciones'],d.items.map(q=>[q.name,status(q.active?'Activa':'Archivada',q.active?'':'off'),wfActions(action('Editar',()=>openWorkflowQuery(q)),action('Duplicar',()=>openWorkflowQuery({...q,id:null,revision:null,name:q.name+' (copia)'})),action('Exportar CSV',()=>downloadWorkflowCsv('/api/queries/'+q.id+'/export','yarumo-consulta.csv')))]));
 }
 function openWorkflowQuery(q=null){
  if(!universalAllowed())return;wf.query=q;$('wf-query-name').value=q?.name||'';$('wf-query-active').value=q?.active===false?'false':'true';
@@ -97,8 +97,15 @@ function openWorkflowActivity(a=null){
  }
  $('wf-activity-editor').hidden=false;$('wf-activity-editor').scrollIntoView({behavior:'smooth',block:'start'});
 }
+async function downloadWorkflowCsv(url,filename){
+ if(!universalAllowed())return;const blob=await api(url,{binary:true}),href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
+}
+async function loadWorkflowAlerts(){
+ if(!universalAllowed())return;const e=wf.epoch,d=await api('/api/attendance-alerts');if(e!==wf.epoch)return;
+ table('wf-alert-list',['Sesión','Persona','Código','Alerta','Clasificación','Estado','Actualizada','Acción'],d.items.map(a=>[a.session_name,a.name,a.code,a.kind==='late'?'Retraso':'Inasistencia',a.severity==='confirmed'?'Confirmada':'Provisional',status(a.state==='open'?'Abierta':'Resuelta',a.state==='open'?'warn':''),wfDate(a.updated_at),action('Ver sesión',()=>loadWorkflowDetail(a.session_id))]));
+}
 async function loadWorkflowSessions(){
- if(!universalAllowed())return;const e=wf.epoch;const d=await api('/api/activity-sessions');if(e!==wf.epoch)return;
+ if(!universalAllowed())return;const e=wf.epoch;const d=await api('/api/activity-sessions');if(e!==wf.epoch)return;await loadWorkflowAlerts();if(e!==wf.epoch)return;
  table('wf-session-list',['Sesión','Actividad','Inicio','Registrados','Estado','Acción'],d.items.map(s=>[s.name,s.activity_name,wfDate(s.starts_at),s.recorded+' / '+s.total,status(s.closed_at?'Cerrada':new Date(s.starts_at)>new Date()?'Programada':'Abierta',s.closed_at?'off':''),action('Ver lista',()=>loadWorkflowDetail(s.id))]));
 }
 function localInput(date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);}
@@ -168,6 +175,8 @@ function setupWorkflow(){
   const r=await api('/api/activity-sessions',{method:'POST',body:JSON.stringify(b)});
   if(e!==wf.epoch)return;$('wf-session-editor').hidden=true;await loadWorkflowSessions();await loadWorkflowDetail(r.id);notify('Sesión creada con '+r.total+' participantes.');
  });
+ $('wf-alert-refresh').addEventListener('click',()=>run(loadWorkflowAlerts));
+ $('wf-session-export').addEventListener('click',()=>run(async()=>{if(wf.detail)await downloadWorkflowCsv('/api/activity-sessions/'+wf.detail.session.id+'/export','yarumo-asistencia.csv');}));
  $('wf-session-refresh').addEventListener('click',()=>run(async()=>{if(wf.detail)await loadWorkflowDetail(wf.detail.session.id);}));
  $('wf-session-close').addEventListener('click',()=>run(async()=>{
   if(!wf.detail||!universalAllowed()||!window.confirm('¿Cerrar definitivamente esta sesión? Los pendientes quedarán como inasistencia.'))return;
