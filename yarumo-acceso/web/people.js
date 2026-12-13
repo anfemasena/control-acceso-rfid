@@ -4,6 +4,7 @@ const personFieldTypes={text:'Texto corto',long:'Texto largo',integer:'Número e
 const universal={fields:[],page:1,limit:50,total:0,person:null,field:null,controls:[],defaultControl:null,epoch:0,load:0};
 const universalAllowed=()=>state.me?.modular&&state.me.role==='owner';
 function resetUniversal(){
+ resetBulkImport();
  universal.epoch++;universal.load++;universal.fields=[];universal.page=1;universal.total=0;universal.person=null;universal.field=null;universal.controls=[];universal.defaultControl=null;
  for(const id of ['person-custom-list','field-list','person-custom-inputs','field-default-wrap'])$(id).replaceChildren();
  $('person-editor-form').reset();$('field-editor-form').reset();$('person-search-form').reset();$('person-editor').hidden=true;$('field-editor').hidden=true;
@@ -102,6 +103,7 @@ function openFieldEditor(f=null){
  $('field-editor').hidden=false;$('field-editor').scrollIntoView({block:'start',behavior:'smooth'});$('field-label').focus();
 }
 function setupUniversalPeople(){
+ setupBulkImport();
  $('field-kind').replaceChildren(...Object.entries(personFieldTypes).map(([k,v])=>optionNode(k,v)));
  const run=fn=>Promise.resolve().then(fn).catch(e=>notify(e.message,true));
  $('person-new').addEventListener('click',()=>run(()=>openPersonEditor()));
@@ -130,4 +132,58 @@ function setupUniversalPeople(){
   if(epoch!==universal.epoch)return;
   $('field-editor').hidden=true;universal.field=null;await loadUniversalFields();notify(old?'Campo actualizado.':'Campo creado.');
  });
+}
+
+const bulkState={csv:null,mode:null,hash:null,epoch:0,busy:false};
+function resetBulkImport(){
+ bulkState.epoch++;bulkState.csv=null;bulkState.mode=null;bulkState.hash=null;bulkState.busy=false;
+ $('bulk-form').reset();$('bulk-file').disabled=false;$('bulk-mode').disabled=false;$('bulk-panel').hidden=true;clearBulkPreview();
+}
+function clearBulkPreview(){
+ bulkState.epoch++;bulkState.csv=null;bulkState.mode=null;bulkState.hash=null;
+ $('bulk-result').hidden=true;$('bulk-errors').replaceChildren();$('bulk-preview').replaceChildren();$('bulk-summary').textContent='';
+ $('bulk-apply').disabled=true;
+}
+async function downloadPeopleCsv(kind){
+ if(!universalAllowed())return;
+ const response=await api('/api/person-records/'+kind,{binary:true});
+ const url=URL.createObjectURL(response),link=document.createElement('a');link.href=url;link.download=kind==='template'?'yarumo-plantilla.csv':'yarumo-personas.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function setupBulkImport(){
+ const run=fn=>Promise.resolve().then(fn).catch(e=>notify(e.message,true));
+ $('bulk-template').addEventListener('click',()=>run(()=>downloadPeopleCsv('template')));
+ $('bulk-export').addEventListener('click',()=>run(()=>downloadPeopleCsv('export')));
+ $('bulk-open').addEventListener('click',()=>{if(!universalAllowed()||bulkState.busy)return;resetBulkImport();$('bulk-panel').hidden=false;$('bulk-panel').scrollIntoView({block:'start',behavior:'smooth'});});
+ $('bulk-close').addEventListener('click',()=>{if(!bulkState.busy)resetBulkImport();});
+ for(const id of ['bulk-file','bulk-mode'])$(id).addEventListener('change',clearBulkPreview);
+ wireForm('bulk-form',async()=>{
+  if(!universalAllowed()||bulkState.busy)return;
+  clearBulkPreview();const epoch=bulkState.epoch,sessionEpoch=universal.epoch;
+  const file=$('bulk-file').files[0],mode=$('bulk-mode').value;
+  if(!file||!file.name.toLowerCase().endsWith('.csv')||file.size>2*1024*1024)throw Error('Selecciona un CSV UTF-8 de máximo 2 MiB');
+  const csv=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+  const d=await api('/api/person-records/preview',{method:'POST',body:JSON.stringify({csv,mode})});
+  if(epoch!==bulkState.epoch||sessionEpoch!==universal.epoch||!universalAllowed())return;
+  bulkState.csv=csv;bulkState.mode=mode;bulkState.hash=d.hash;
+  $('bulk-summary').textContent=d.total+' filas · '+d.created+' nuevas propuestas · '+d.updated+' actualizaciones propuestas · '+d.errorCount+' errores detectados';
+  if(d.errors.length)table('bulk-errors',['Fila del archivo','Error'],d.errors.map(e=>[e.line,e.message]));
+  table('bulk-preview',['Fila','Código','Nombre','Estado',...d.previewFields.map(f=>f.label),'Operación'],d.preview.map(r=>[r.line,r.code,r.name,r.active?'Activo':'Inactivo',...r.values,r.action]));
+  $('bulk-result').hidden=false;$('bulk-apply').disabled=!d.hash;
+ });
+ $('bulk-apply').addEventListener('click',()=>run(async()=>{
+  if(!universalAllowed()||bulkState.busy||!bulkState.hash)return;
+  if(!confirm('¿Aplicar todas las filas validadas? Se actualizarán los registros por código según el modo seleccionado.'))return;
+  const epoch=bulkState.epoch,sessionEpoch=universal.epoch;
+  const body=JSON.stringify({csv:bulkState.csv,mode:bulkState.mode,hash:bulkState.hash});
+  bulkState.busy=true;$('bulk-apply').disabled=true;
+  $('bulk-file').disabled=true;$('bulk-mode').disabled=true;
+  try{
+   const d=await api('/api/person-records/import',{method:'POST',body});
+   if(epoch!==bulkState.epoch||sessionEpoch!==universal.epoch)return;
+   resetBulkImport();universal.page=1;await loadUniversalPeople();
+   notify(d.created+' personas creadas y '+d.updated+' actualizadas correctamente.');
+  }finally{
+   if(sessionEpoch===universal.epoch){bulkState.busy=false;$('bulk-file').disabled=false;$('bulk-mode').disabled=false;clearBulkPreview();}
+  }
+ }));
 }

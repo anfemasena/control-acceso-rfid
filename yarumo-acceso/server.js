@@ -51,6 +51,7 @@ function guardOrigin(req){
 }
 function body(req,limit=16000) {return new Promise((resolve,reject)=>{
   let s='';let stopped=false;
+  req.setEncoding('utf8');
   req.on('data',c=>{s+=c;if(s.length>limit&&!stopped){stopped=true;reject(Object.assign(new Error('Solicitud demasiado grande'),{status:413}));req.destroy();}});
   req.on('end',()=>{if(stopped)return;try{resolve(s?JSON.parse(s):{});}catch{reject(Object.assign(new Error('JSON no válido'),{status:400}));}});
   req.on('error',reject);
@@ -248,7 +249,7 @@ async function handle(req,res){
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
   if(method==='GET'&&route==='/api/health'){
     try{if(!pool)throw Error('db');await pool.query('SELECT 1');
-      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.5.0':'0.1.0',database:'ready'});
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.5.1':'0.1.0',database:'ready'});
     }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
   }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.

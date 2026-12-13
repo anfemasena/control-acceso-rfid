@@ -6,7 +6,7 @@ function cookie(n){return document.cookie.split('; ').find(x=>x.startsWith(n+'='
 async function api(url,opts={}){
  const headers={'Accept':'application/json',...(opts.body?{'Content-Type':'application/json'}:{}),...(!['GET','HEAD'].includes(opts.method||'GET')?{'X-CSRF-Token':cookie('ya_csrf')}:{}),...opts.headers};
  const res=await fetch(url,{credentials:'same-origin',...opts,headers});
- if(opts.binary){if(!res.ok)throw Error('No fue posible descargar el reporte');return res.blob();}
+ if(opts.binary){if(!res.ok){const err=await res.json().catch(()=>({error:'No fue posible descargar el archivo'}));throw Error(err.error||'No fue posible descargar el archivo');}return res.blob();}
  const value=await res.json().catch(()=>({error:'Respuesta inválida del servidor'}));
  if(!res.ok)throw Error(value.error||`Error HTTP ${res.status}`);return value;
 }
