@@ -67,7 +67,7 @@ async function initialize(){
   if(!REGISTRATION_CODE || REGISTRATION_CODE.length<16)throw Error('YARUMO_REGISTRATION_CODE: código de invitación de 16+ caracteres obligatorio');
   if(MODULAR){
     if(new URL(DATABASE_URL).searchParams.has('sslmode') || new URL(DATABASE_URL).searchParams.has('sslcert') || new URL(DATABASE_URL).searchParams.has('sslrootcert') || new URL(DATABASE_URL).searchParams.has('sslkey'))throw Error('Configure TLS por variables Yarumo, sin parámetros SSL en la URL');
-    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AND to_regclass('ya_activity_scans') IS NOT NULL AS ready");
+    const q=await pool.query("SELECT current_schema() AS schema, current_user AS role, to_regclass('ya_organizations') IS NOT NULL AND to_regclass('ya_services') IS NOT NULL AND to_regclass('ya_device_assignments') IS NOT NULL AND to_regclass('ya_pairings') IS NOT NULL AND to_regclass('ya_ota_jobs') IS NOT NULL AND to_regclass('ya_person_fields') IS NOT NULL AND to_regclass('ya_activity_records') IS NOT NULL AND to_regclass('ya_activity_scans') IS NOT NULL AND to_regclass('ya_attendance_alerts') IS NOT NULL AS ready");
     if(q.rows[0]?.schema!=='yarumo'||q.rows[0]?.role!=='yarumo_backend'||!q.rows[0]?.ready)throw Error('Conexión no corresponde al esquema privado preparado de Yarumo');
     return;
   }
@@ -251,7 +251,7 @@ async function handle(req,res){
   if(!route.startsWith('/api/'))return serveStatic(req,res,route);
   if(method==='GET'&&route==='/api/health'){
     try{if(!pool)throw Error('db');await pool.query('SELECT 1');
-      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.5.4':'0.1.0',database:'ready'});
+      return json(res,200,{ok:true,service:'yarumo-acceso',version:MODULAR?'0.5.5':'0.1.0',database:'ready'});
     }catch{return json(res,503,{ok:false,service:'yarumo-acceso',database:'unavailable'});}
   }
   // Previene peticiones cross-origin antes de procesar credenciales o mutaciones.
@@ -417,7 +417,7 @@ async function handle(req,res){
     return json(res,200,{ok:true},{'Set-Cookie':[sessionCookie(req,'',0),csrfCookie(req,'',0)]});
   }
   const s=await auth(req); const org=s.org_id;
-  if(MODULAR&&['/api/queries','/api/activities','/api/activity-sessions'].some(p=>route===p||route.startsWith(p+'/')))return workflowApi(req,res,s,route,method);
+  if(MODULAR&&['/api/queries','/api/activities','/api/activity-sessions','/api/attendance-alerts'].some(p=>route===p||route.startsWith(p+'/')))return workflowApi(req,res,s,route,method);
   if(MODULAR&&(route==='/api/person-fields'||route.startsWith('/api/person-fields/')||route==='/api/person-records'||route.startsWith('/api/person-records/')||(method==='POST'&&route==='/api/people')||(method==='PATCH'&&/^\/api\/people\/[0-9a-f-]+$/i.test(route))))return peopleApi(req,res,s,route,method,u);
   if(MODULAR&&(route==='/api/ota'||route.startsWith('/api/ota/')))return otaAdmin(req,res,s,route,method);
   if(MODULAR && method==='POST'&&route==='/api/devices/pair'){
