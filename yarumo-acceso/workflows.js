@@ -144,6 +144,7 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
    const b=await body(req,24000),id=uuid(),aid=uuidValue(b.activity_id),name=requireLength(b.name,1,100,'Sesión'),t=sessionTimes(b);
    const r=await tx(async c=>{await lock(c,org);
     const a=await readOne(c,'SELECT '+activityCols+' FROM ya_activities WHERE id=$1 AND org_id=$2 AND active',[aid,org]);
+    const overlap=await c.query("SELECT 1 FROM ya_activity_sessions WHERE org_id=$1 AND activity_id=$2 AND starts_at<$4 AND ends_at>$3 LIMIT 1",[org,aid,t[0],t[3]]);if(overlap.rowCount)bad('Ya existe una sesión de esta actividad que coincide con el horario',409);
     const q=await getQuery(c,org,a.query_id);if(!q.active)bad('Consulta archivada');
     const result=await queryResult(c,org,q.filters,true,2001);if(!result.total)bad('La consulta no tiene personas activas');if(result.total>2000)bad('Máximo 2000 personas por sesión');
     const ds=(await c.query('SELECT d.device_id FROM ya_activity_devices d JOIN ya_devices r ON (r.id,r.org_id)=(d.device_id,d.org_id) WHERE d.activity_id=$1 AND d.org_id=$2 AND d.active AND r.active',[aid,org])).rows.map(x=>x.device_id);
@@ -181,4 +182,48 @@ function makeWorkflowApi({pool,tx,body,json,uuid,uuidValue,requireLength}){
   bad('Ruta no encontrada',404);
  };
 }
-module.exports={makeWorkflowApi,compileFilters,fieldCatalog,operators,sessionTimes,participantStatus};
+// A scan is accepted only when the reader already has a centrally verified,
+// active fingerprint-to-person mapping. Never infer identity from a bare slot.
+function makeActivityDeviceApi({pool,tx,body,json,uuidValue,rate}){
+ return async function(req,res,dev,route,method){
+  const org=dev.org_id,id=dev.id;
+  rate('activity-device:'+id,120);
+  if(method==='GET'&&route==='/api/device/activities'){
+   const q=await pool.query("SELECT s.id,s.name,s.activity_id,s.starts_at,s.late_at,s.absence_at,s.ends_at FROM ya_session_devices d JOIN ya_activity_sessions s ON (s.id,s.org_id)=(d.session_id,d.org_id) JOIN ya_devices r ON (r.id,r.org_id)=(d.device_id,d.org_id) JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE d.org_id=$1 AND d.device_id=$2 AND r.active AND a.active AND s.closed_at IS NULL AND s.ends_at>now() AND s.starts_at<now()+interval '48 hours' ORDER BY s.starts_at,s.id LIMIT 101",[org,id]);
+   if(q.rows.length>100)bad('Demasiadas sesiones asignadas',409);
+   return json(res,200,{items:q.rows,serverTime:new Date().toISOString(),mode:'online'});
+  }
+  if(method==='POST'&&route==='/api/device/activities/scan'){
+   const b=await body(req,2048),eventId=uuidValue(b.eventId),slot=b.slot;
+   if(!Number.isInteger(slot)||slot<1||slot>100000)bad('Posición de credencial inválida');
+   const result=await tx(async c=>{
+    await c.query("SELECT pg_advisory_xact_lock(hashtext('yarumo-people:'||$1::text))",[org]);
+    const enabled=await c.query('SELECT id FROM ya_devices WHERE id=$1 AND org_id=$2 AND active FOR SHARE',[id,org]);
+    if(!enabled.rowCount)bad('Dispositivo deshabilitado',403);
+    const old=(await c.query('SELECT slot,result FROM ya_activity_scans WHERE device_id=$1 AND org_id=$2 AND event_id=$3',[id,org,eventId])).rows[0];
+    if(old){if(old.slot!==slot)bad('Identificador de evento reutilizado con otra credencial',409);return {...old.result,replayed:true};}
+    const when=new Date();
+    const map=await c.query("SELECT p.id,p.name FROM ya_device_credentials dc JOIN ya_credentials k ON (k.id,k.person_id,k.org_id)=(dc.credential_id,dc.person_id,dc.org_id) JOIN ya_device_assignments a ON (a.device_id,a.person_id,a.org_id)=(dc.device_id,dc.person_id,dc.org_id) JOIN ya_people p ON (p.id,p.org_id)=(dc.person_id,dc.org_id) WHERE dc.org_id=$1 AND dc.device_id=$2 AND dc.local_slot=$3 AND dc.sync_status='synced' AND k.status='active' AND k.kind='fingerprint' AND k.revoked_at IS NULL AND a.active AND p.active",[org,id,slot]);
+    let result={eventId,accepted:false,reason:'credential_not_mapped',activities:[]};
+    if(map.rowCount===1){
+     const person=map.rows[0];
+     const sessions=await c.query("SELECT s.id,s.name,s.activity_id,s.late_at FROM ya_session_devices d JOIN ya_activity_sessions s ON (s.id,s.org_id)=(d.session_id,d.org_id) JOIN ya_activity_participants p ON (p.session_id,p.org_id)=(s.id,s.org_id) JOIN ya_activities a ON (a.id,a.org_id)=(s.activity_id,s.org_id) WHERE d.org_id=$1 AND d.device_id=$2 AND p.person_id=$3 AND a.active AND s.closed_at IS NULL AND s.starts_at<=$4 AND s.ends_at>$4 ORDER BY s.id LIMIT 101",[org,id,person.id,when]);
+     if(sessions.rows.length>100)bad('Demasiadas actividades simultáneas',409);
+     const results=[];
+     for(const s of sessions.rows){
+      const q=await c.query("INSERT INTO ya_activity_records(org_id,session_id,person_id,device_id,occurred_at,source) VALUES($1,$2,$3,$4,$5,'device') ON CONFLICT(session_id,person_id) DO NOTHING RETURNING occurred_at",[org,s.id,person.id,id,when]);
+      const recorded=q.rowCount?q.rows[0]:(await c.query('SELECT occurred_at FROM ya_activity_records WHERE org_id=$1 AND session_id=$2 AND person_id=$3',[org,s.id,person.id])).rows[0];
+      results.push({sessionId:s.id,activityId:s.activity_id,name:s.name,status:new Date(recorded.occurred_at)>new Date(s.late_at)?'late':'present',duplicate:!q.rowCount});
+     }
+     result={eventId,accepted:results.length>0,reason:results.length?'matched':'no_matching_session',person:{id:person.id,name:person.name},activities:results};
+    }
+    await c.query('INSERT INTO ya_activity_scans(org_id,device_id,event_id,slot,result,occurred_at) VALUES($1,$2,$3,$4,$5::jsonb,$6)',[org,id,eventId,slot,JSON.stringify(result),when]);
+    await c.query('UPDATE ya_devices SET last_seen_at=now() WHERE id=$1 AND org_id=$2',[id,org]);
+    return result;
+   });
+   return json(res,200,result);
+  }
+  bad('Ruta de actividades no encontrada',404);
+ };
+}
+module.exports={makeWorkflowApi,makeActivityDeviceApi,compileFilters,fieldCatalog,operators,sessionTimes,participantStatus};
