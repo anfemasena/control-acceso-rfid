@@ -6,9 +6,11 @@ function generation(v){if(typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v))fail('I
 function localSlot(v){if(!Number.isInteger(v)||v<1||v>255)fail('Casilla inválida');return v;}
 function claimCode(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<8;i++)s+=chars[crypto.randomInt(chars.length)];return s;}
 function makeFingerprintApi({pool,tx,body,json,uuidValue,rate}){
+ const remote=require('./remote-enrollment').makeRemoteEnrollApi({pool,tx,body,json,uuidValue,rate});
  const lock=(c,org)=>c.query("SELECT pg_advisory_xact_lock(hashtext('yarumo-people:'||$1::text))",[org]);
  const audit=(c,s,action,id)=>c.query('INSERT INTO ya_audit_logs(org_id,admin_id,action,target_id) VALUES($1,$2,$3,$4)',[s.org_id,s.admin_id,action,id]);
  const device=async(req,res,d,route,method)=>{
+  if(route.startsWith('/api/device/fingerprints/remote/'))return remote.device(req,res,d,route,method);
   if(method!=='POST'||route!=='/api/device/fingerprints/claim')fail('Ruta no encontrada',404);
   rate('fingerprint-claim:'+d.id,6);
   const b=await body(req,2048),slot=localSlot(b.slot),current=generation(b.generation),binding=generation(b.proposedGeneration);
@@ -28,6 +30,7 @@ function makeFingerprintApi({pool,tx,body,json,uuidValue,rate}){
   return json(res,200,result);
  };
  const admin=async(req,res,s,route,method)=>{
+  if(route.startsWith('/api/fingerprints/remote/'))return remote.admin(req,res,s,route,method);
   if(s.role!=='owner')fail('Solo el titular administra las huellas',403);
   const org=s.org_id;
   if(method==='GET'&&route==='/api/fingerprints'){
